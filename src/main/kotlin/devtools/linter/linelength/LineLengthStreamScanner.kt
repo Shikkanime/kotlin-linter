@@ -25,7 +25,6 @@ internal class LineLengthStreamScanner(
      * @param buffer Character buffer containing freshly read source data.
      * @param offset Inclusive starting index inside [buffer].
      * @param count Number of valid characters starting at [offset].
-     * @see [LineLengthRule]
      */
     fun feed(buffer: CharArray, offset: Int, count: Int) {
         if (count <= 0)
@@ -50,7 +49,6 @@ internal class LineLengthStreamScanner(
      *
      * @param buffer Character buffer containing freshly read source data.
      * @param count Number of valid characters in [buffer].
-     * @see [LineLengthStreamScanner]
      */
     fun feed(buffer: CharArray, count: Int) {
         feed(buffer, offset = 0, count = count)
@@ -60,7 +58,6 @@ internal class LineLengthStreamScanner(
      * Flushes any trailing line not terminated by a newline character at EOF.
      *
      * @return Final ordered list of [LineLengthViolation] entries collected across the stream.
-     * @see [LineLengthViolation]
      */
     fun finish(): List<LineLengthViolation> {
         if (pendingLine.isNotEmpty()) {
@@ -76,7 +73,6 @@ internal class LineLengthStreamScanner(
      * @param buffer Character chunk containing the line.
      * @param offset Starting index inside [buffer].
      * @return `1` when a deferred `\n` was consumed, or `0` otherwise.
-     * @see [feed]
      */
     private fun consumePendingLineFeed(buffer: CharArray, offset: Int): Int {
         if (!skipLeadingLineFeed)
@@ -95,7 +91,6 @@ internal class LineLengthStreamScanner(
      * @param start Inclusive starting index.
      * @param count Exclusive upper bound in [buffer].
      * @return Index of the line break, or [count] if none occurs in this slice.
-     * @see [feed]
      */
     private fun findLineBreak(buffer: CharArray, start: Int, count: Int): Int {
         var index = start
@@ -111,7 +106,6 @@ internal class LineLengthStreamScanner(
      * @param breakIndex Index of the `\n` or `\r` character.
      * @param count Exclusive upper bound in [buffer].
      * @return Next cursor index inside [buffer].
-     * @see [consumePendingLineFeed]
      */
     private fun advancePastLineBreak(buffer: CharArray, breakIndex: Int, count: Int): Int {
         if (buffer[breakIndex] != '\r')
@@ -133,7 +127,6 @@ internal class LineLengthStreamScanner(
      * @param buffer Character chunk containing the tail of the line.
      * @param start Inclusive start index in [buffer].
      * @param end Exclusive end index in [buffer].
-     * @see [inspectCharArrayLine]
      */
     private fun emitLine(buffer: CharArray, start: Int, end: Int) {
         if (pendingLine.isEmpty()) {
@@ -152,7 +145,6 @@ internal class LineLengthStreamScanner(
      * @param buffer Character chunk containing the line.
      * @param rawStart Inclusive start index in [buffer].
      * @param rawEnd Exclusive end index in [buffer].
-     * @see [LineLengthRule]
      */
     private fun inspectCharArrayLine(buffer: CharArray, rawStart: Int, rawEnd: Int) {
         val state = LineLengthRule.inspectCharRange(
@@ -181,7 +173,6 @@ internal class LineLengthStreamScanner(
      * @param source Character sequence holding the assembled line.
      * @param rawStart Inclusive start index in [source].
      * @param rawEnd Exclusive end index in [source].
-     * @see [LineLengthRule]
      */
     private fun inspectLine(source: CharSequence, rawStart: Int, rawEnd: Int) {
         val state = LineLengthRule.inspectSequenceRange(
@@ -209,7 +200,6 @@ internal class LineLengthStreamScanner(
      * Appends a line-length violation into the lazily initialized list.
      *
      * @param violation Violation entry to record.
-     * @see [LineLengthViolation]
      */
     private fun recordViolation(violation: LineLengthViolation) {
         val target = collected

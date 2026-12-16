@@ -36,10 +36,7 @@ abstract class CheckKDocTask : DefaultTask() {
     abstract val requireReturnForUnit: Property<Boolean>
 
     @get:Input
-    abstract val requireSee: Property<Boolean>
-
-    @get:Input
-    abstract val requireSeeMarkdownLink: Property<Boolean>
+    abstract val forbidSee: Property<Boolean>
 
     @get:Input
     abstract val forbidOnProperties: Property<Boolean>
@@ -77,8 +74,6 @@ abstract class CheckKDocTask : DefaultTask() {
 
     /**
      * Scans non-override, non-test Kotlin functions for complete KDoc documentation.
-     *
-     * @see [KotlinLinterEngine]
      */
     @TaskAction
     fun runCheck() {
@@ -98,8 +93,7 @@ abstract class CheckKDocTask : DefaultTask() {
                 kdocIncludePrivate = includePrivate.get(),
                 kdocRequireReturn = requireReturn.get(),
                 kdocRequireReturnForUnit = requireReturnForUnit.get(),
-                kdocRequireSee = requireSee.get(),
-                kdocRequireSeeMarkdownLink = requireSeeMarkdownLink.get(),
+                kdocForbidSee = forbidSee.get(),
                 kdocForbidOnProperties = forbidOnProperties.get(),
                 kdocExcludeTestFiles = excludeTestFiles.get(),
                 kdocSuffixes = suffixes.get()

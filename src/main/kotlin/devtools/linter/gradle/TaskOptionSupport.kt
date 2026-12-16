@@ -13,8 +13,6 @@ internal object TaskOptionSupport {
      * @param optionName Flag name included in error messages.
      * @param defaultValue Fallback value when [rawOverride] is absent.
      * @return Validated non-negative integer threshold.
-     * @see [CheckComplexityTask]
-     * @see [CheckLineLengthTask]
      */
     fun resolveNonNegativeInt(
         rawOverride: String?,
@@ -36,7 +34,6 @@ internal object TaskOptionSupport {
      * @param cliPaths Raw `--paths` option values (comma-separated or repeated).
      * @param configuredRoots Files configured on the extension `sourcePaths`.
      * @return Non-empty list of normalized existing root paths.
-     * @see [LintKotlinTask]
      */
     fun resolveScanRoots(
         baseDir: Path,
@@ -70,7 +67,6 @@ internal object TaskOptionSupport {
      * @param baseDir Project base directory used for relative path resolution.
      * @param entries Non-empty trimmed path strings from `--paths`.
      * @return Normalized existing [Path] list.
-     * @see [resolveScanRoots]
      */
     private fun resolveCliEntries(baseDir: Path, entries: List<String>): List<Path> =
         entries.map { entry ->

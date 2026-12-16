@@ -59,7 +59,6 @@ internal class FastUtf8Reader(private val input: InputStream) : Reader() {
      * @param startOut Starting write index in [cbuf].
      * @param maxOut Exclusive maximum write index in [cbuf].
      * @return Updated write index in [cbuf].
-     * @see [FastUtf8Reader]
      */
     private fun decodeAvailableBytes(cbuf: CharArray, startOut: Int, maxOut: Int): Int {
         var out = startOut
@@ -83,7 +82,6 @@ internal class FastUtf8Reader(private val input: InputStream) : Reader() {
      * @param out Current write index in [cbuf].
      * @param maxOut Exclusive maximum write index in [cbuf].
      * @return Updated write index in [cbuf].
-     * @see [emitDecodedCodePoint]
      */
     private fun decodeMultiByte(firstByte: Int, cbuf: CharArray, out: Int, maxOut: Int): Int {
         val masked = firstByte and 0xFF
@@ -105,7 +103,6 @@ internal class FastUtf8Reader(private val input: InputStream) : Reader() {
      * @param out Current write index in [cbuf].
      * @param maxOut Exclusive maximum write index in [cbuf].
      * @return Updated write index in [cbuf].
-     * @see [readCodePoint]
      */
     private fun emitDecodedCodePoint(
         b0: Int,
@@ -137,7 +134,6 @@ internal class FastUtf8Reader(private val input: InputStream) : Reader() {
      * @param b0 Unsigned leading byte.
      * @param length UTF-8 byte sequence length.
      * @return Decoded Unicode code point or replacement character.
-     * @see [utf8Length]
      */
     private fun readCodePoint(b0: Int, length: Int): Int =
         when (length) {
@@ -170,7 +166,6 @@ internal class FastUtf8Reader(private val input: InputStream) : Reader() {
      *
      * @param firstUnsigned Unsigned leading byte in `0..255`.
      * @return Byte count (`1..4`) for the UTF-8 sequence.
-     * @see [FastUtf8Reader]
      */
     private fun utf8Length(firstUnsigned: Int): Int =
         when {
@@ -185,7 +180,6 @@ internal class FastUtf8Reader(private val input: InputStream) : Reader() {
      *
      * @param needed Minimum number of bytes required.
      * @return True when [needed] bytes are available before EOF.
-     * @see [refill]
      */
     private fun ensureBytes(needed: Int): Boolean {
         while (byteLimit - bytePos < needed) {
@@ -199,7 +193,6 @@ internal class FastUtf8Reader(private val input: InputStream) : Reader() {
      * Shifts remaining unread bytes and refills [byteBuffer] from [input].
      *
      * @return True when additional bytes were read from [input].
-     * @see [FastUtf8Reader]
      */
     private fun refill(): Boolean {
         if (eof)

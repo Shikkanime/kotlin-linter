@@ -48,23 +48,211 @@ internal class KotlinComplexityParser(
     private data class DeclarationState(
         var startTokenIndex: Int = -1,
         var startLine: Int = -1,
+        var startIndent: Int = -1,
         var pendingCompanion: Boolean = false,
         var pendingEnum: Boolean = false,
         var lastPropertyName: String? = null,
         var lastPropertyEndLine: Int = -1,
+        var lastPropertyIsImmutableEligible: Boolean = false,
+        var lastPropertySuppressed: Boolean = false,
         var visibility: String = "public",
         var isOverride: Boolean = false,
+        var isOpenOrAbstract: Boolean = false,
         var isConst: Boolean = false,
         var isTestAnnotated: Boolean = false,
         var isTestMethodAnnotated: Boolean = false,
         var hasAtTestAnnotation: Boolean = false,
         var isNestedTestAnnotated: Boolean = false,
         var hasDisplayName: Boolean = false,
+        var hasSerializableAnnotation: Boolean = false,
         var hasMockKExtension: Boolean = false,
         var hasMockKPropertyAnnotation: Boolean = false,
         var suppressed: Boolean = false,
         var excludedFromUnused: Boolean = false
     )
+
+    private class ContainerValState(
+        val isInterface: Boolean,
+        val isSerializable: Boolean
+    ) {
+        val immutableValNames: ArrayList<String> = ArrayList(8)
+    }
+
+    private class ImmutableGetterInspector : TokenObserver {
+        private var container: ContainerValState? = null
+        private var valid: Boolean = true
+        private var sawValRef: Boolean = false
+        private var hasPending: Boolean = false
+        private var pendingKind: TokenKind = TokenKind.EOF
+        private var pendingIsBacktick: Boolean = false
+        private var pendingInVals: Boolean = false
+        private var pendingIsLiteralIdent: Boolean = false
+        private var pendingInAllowlist: Boolean = false
+        private var prevCommittedKind: TokenKind? = null
+        private var prevCommittedWasThis: Boolean = false
+
+        /**
+         * Prepares this reusable inspector before scanning a candidate `get() = expr` body.
+         *
+         * @param target Enclosing container state holding known immutable property names.
+         * @param tokens Token stream positioned on the first token of the getter expression.
+         */
+        fun reset(target: ContainerValState, tokens: KotlinTokenStream) {
+            container = target
+            valid = true
+            sawValRef = false
+            hasPending = false
+            pendingKind = TokenKind.EOF
+            pendingIsBacktick = false
+            pendingInVals = false
+            pendingIsLiteralIdent = false
+            pendingInAllowlist = false
+            prevCommittedKind = null
+            prevCommittedWasThis = false
+            onToken(tokens)
+        }
+
+        override fun onToken(tokens: KotlinTokenStream) {
+            if (hasPending)
+                commitPending(tokens.kind)
+            bufferToken(tokens)
+        }
+
+        /**
+         * Finalizes inspection after expression scanning stops on the lookahead terminator token.
+         *
+         * @param tokens Token stream positioned on the lookahead token (or [TokenKind.EOF]).
+         * @return True when the expression is pure and references only immutable container `val`s.
+         */
+        fun finish(tokens: KotlinTokenStream): Boolean {
+            if (hasPending && tokens.kind == TokenKind.EOF)
+                commitPending(TokenKind.EOF)
+            container = null
+            return valid && sawValRef
+        }
+
+        /**
+         * Captures preclassified metadata for the current token inside the 1-token lookahead slot.
+         *
+         * @param tokens Token stream positioned on the token to buffer.
+         */
+        private fun bufferToken(tokens: KotlinTokenStream) {
+            hasPending = true
+            pendingKind = tokens.kind
+            if (pendingKind != TokenKind.IDENTIFIER) {
+                pendingIsBacktick = false
+                pendingInVals = false
+                pendingIsLiteralIdent = false
+                pendingInAllowlist = false
+                return
+            }
+            pendingIsBacktick = tokens.isBacktickIdentifier
+            pendingInVals = !pendingIsBacktick && matchesAnyVal(tokens)
+            pendingIsLiteralIdent = !pendingIsBacktick &&
+                (tokens.textEquals("null") || tokens.textEquals("true") || tokens.textEquals("false"))
+            pendingInAllowlist = !pendingIsBacktick && matchesAllowlist(tokens)
+        }
+
+        /**
+         * Checks whether the current identifier matches a declared immutable `val` in [container].
+         *
+         * @param tokens Token stream positioned on an identifier token.
+         * @return True when [tokens] names one of [ContainerValState.immutableValNames].
+         */
+        private fun matchesAnyVal(tokens: KotlinTokenStream): Boolean {
+            val vals = container?.immutableValNames ?: return false
+            for (name in vals) {
+                if (tokens.textEquals(name))
+                    return true
+            }
+            return false
+        }
+
+        /**
+         * Checks whether the current member identifier belongs to the pure-getter allowlist.
+         *
+         * @param tokens Token stream positioned on a member identifier token.
+         * @return True when the member call/property is guaranteed pure on immutable values.
+         */
+        private fun matchesAllowlist(tokens: KotlinTokenStream): Boolean {
+            for (allowed in PURE_GETTER_MEMBERS) {
+                if (tokens.textEquals(allowed))
+                    return true
+            }
+            return false
+        }
+
+        /**
+         * Validates the previously buffered token using [nextKind] as its immediate follower.
+         *
+         * @param nextKind Token kind immediately following the buffered token.
+         */
+        private fun commitPending(nextKind: TokenKind) {
+            if (!valid)
+                return
+            when {
+                pendingKind == TokenKind.IDENTIFIER -> validateIdentifierCommit(nextKind)
+                !isAllowedGetterToken(pendingKind) -> valid = false
+            }
+            prevCommittedWasThis = pendingKind == TokenKind.KW_THIS ||
+                ((pendingKind == TokenKind.DOT || pendingKind == TokenKind.SAFE_DOT) && prevCommittedWasThis)
+            prevCommittedKind = pendingKind
+        }
+
+        /**
+         * Verifies that a buffered identifier is either an immutable `val`, a boolean/null literal,
+         * or a pure member selection.
+         *
+         * @param nextKind Token kind immediately following the buffered identifier.
+         */
+        private fun validateIdentifierCommit(nextKind: TokenKind) {
+            val isQualified = prevCommittedKind == TokenKind.DOT || prevCommittedKind == TokenKind.SAFE_DOT
+            if (isQualified && !prevCommittedWasThis) {
+                if (!pendingInAllowlist)
+                    valid = false
+                return
+            }
+            if (nextKind == TokenKind.LPAREN || pendingIsBacktick) {
+                valid = false
+                return
+            }
+            if (pendingInVals) {
+                sawValRef = true
+                return
+            }
+            if (!pendingIsLiteralIdent)
+                valid = false
+        }
+
+        /**
+         * Returns whether a non-identifier [kind] is permitted inside a pure immutable `val` getter.
+         *
+         * @param kind Buffered [TokenKind] to check.
+         * @return True for literal, operator, delimiter, `if`/`else`, or `this` tokens.
+         */
+        private fun isAllowedGetterToken(kind: TokenKind): Boolean =
+            when (kind) {
+                TokenKind.LITERAL,
+                TokenKind.OPERATOR,
+                TokenKind.LPAREN,
+                TokenKind.RPAREN,
+                TokenKind.LBRACKET,
+                TokenKind.RBRACKET,
+                TokenKind.COMMA,
+                TokenKind.DOT,
+                TokenKind.SAFE_DOT,
+                TokenKind.ANDAND,
+                TokenKind.OROR,
+                TokenKind.LT,
+                TokenKind.GT,
+                TokenKind.BANG,
+                TokenKind.DOUBLE_BANG,
+                TokenKind.KW_IF,
+                TokenKind.KW_ELSE,
+                TokenKind.KW_THIS -> true
+                else -> false
+            }
+    }
 
     private data class BlockOrderState(
         var seenNonConstantMember: Boolean = false,
@@ -150,6 +338,27 @@ internal class KotlinComplexityParser(
             "SpyK"
         )
 
+        private val PURE_GETTER_MEMBERS: Array<String> = arrayOf(
+            "toInt",
+            "toLong",
+            "toDouble",
+            "toFloat",
+            "toShort",
+            "toByte",
+            "toUInt",
+            "toULong",
+            "toString",
+            "length",
+            "isEmpty",
+            "isNotEmpty",
+            "isBlank",
+            "isNotBlank",
+            "abs",
+            "coerceAtLeast",
+            "coerceAtMost",
+            "coerceIn"
+        )
+
         private val ENTRYPOINT_ANNOTATIONS: Set<String> = setOf(
             "Test",
             "ParameterizedTest",
@@ -189,20 +398,22 @@ internal class KotlinComplexityParser(
         .also(ArrayList<String>::clear)
     private val signatureInfo = SignatureInfo()
     private val methodRefTracker: LambdaMethodReferenceTracker? =
-        if (styleOptions.enabled && styleOptions.methodReference)
+        if (styleOptions.enabled && (styleOptions.methodReference || styleOptions.filterNotNull))
             LambdaMethodReferenceTracker()
         else
             null
+    private val containerStack: ArrayList<ContainerValState> = ArrayList(4)
+    private val immutableGetterInspector = ImmutableGetterInspector()
     private var hasPackageDeclaration: Boolean = false
     private var topLevelDtoClassCount: Int = 0
     private var lastPropNullableDefaultNull: Boolean = false
+    private var lastPropHasInitializer: Boolean = false
     private var lastFunctionNameWasBacktick: Boolean = false
 
     /**
      * Parses declarations from [tokens] in a single streaming pass and returns all enabled rule outputs.
      *
      * @return [ParsedFileResult] produced by the single-pass parse.
-     * @see [ParsedFileResult]
      */
     fun parseAll(): ParsedFileResult {
         parseDeclarationBlock(
@@ -211,7 +422,9 @@ internal class KotlinComplexityParser(
             isEnumBody = false,
             enclosingMockKExtension = false,
             containerName = "<file>",
-            containerLine = 1
+            containerLine = 1,
+            openLine = 1,
+            baseIndent = 0
         )
         tokens.drainRemaining()
         flushPreImportIdentifiers()
@@ -233,8 +446,6 @@ internal class KotlinComplexityParser(
 
     /**
      * Reports a missing `package` declaration when required by [conventionOptions].
-     *
-     * @see [ConventionViolation]
      */
     private fun checkMissingPackage() {
         if (!conventionOptions.enabled || !conventionOptions.requirePackageDeclaration)
@@ -249,7 +460,6 @@ internal class KotlinComplexityParser(
      * @param parserViolations Violations emitted during structural parsing.
      * @param patternViolations Violations emitted by [TokenPatternMatcher], or null.
      * @return Combined violation list without copying when either list is empty.
-     * @see [parseAll]
      */
     private fun mergeConventions(
         parserViolations: List<ConventionViolation>,
@@ -267,8 +477,6 @@ internal class KotlinComplexityParser(
 
     /**
      * Marks any import referenced by file-level annotations encountered before `import` headers.
-     *
-     * @see [addPreImportIdentifier]
      */
     private fun flushPreImportIdentifiers() {
         val tracker = importTracker ?: return
@@ -283,7 +491,6 @@ internal class KotlinComplexityParser(
      * Records an identifier seen inside top-level `@file:` annotations for deferred import resolution.
      *
      * @param name Identifier name to resolve against imports once parsed.
-     * @see [flushPreImportIdentifiers]
      */
     private fun addPreImportIdentifier(name: String) {
         val target = preImportIdentifiers
@@ -301,8 +508,9 @@ internal class KotlinComplexityParser(
      * @param enclosingMockKExtension True when an enclosing class declared `@ExtendWith(MockKExtension::class)`.
      * @param containerName Simple name of the current container for diagnostics.
      * @param containerLine One-based opening line of the current container.
+     * @param openLine One-based opening line number of `{`.
+     * @param baseIndent Leading indentation of the container declaration header.
      * @return True if any constant or constant-bearing companion object was declared in this block.
-     * @see [stepDeclaration]
      */
     private fun parseDeclarationBlock(
         scope: List<String>,
@@ -310,20 +518,32 @@ internal class KotlinComplexityParser(
         isEnumBody: Boolean,
         enclosingMockKExtension: Boolean,
         containerName: String,
-        containerLine: Int
+        containerLine: Int,
+        openLine: Int,
+        baseIndent: Int
     ): Boolean {
+        var reportedInnerIndent = false
         if (isEnumBody)
-            parseEnumEntries(scope)
+            reportedInnerIndent = parseEnumEntries(scope, openLine, baseIndent)
 
         val state = DeclarationState()
         val orderState = BlockOrderState(hasMockKExtension = enclosingMockKExtension)
         while (tokens.kind != TokenKind.EOF) {
             if (stopAtRBrace && tokens.kind == TokenKind.RBRACE) {
+                if (styleOptions.enabled && styleOptions.indentation)
+                    collector.checkClosingBraceIndent(tokens, openLine, baseIndent)
                 tokens.advance()
                 checkMissingMockKExtension(orderState, containerName, containerLine)
                 return orderState.foundConstant
             }
 
+            if (shouldCheckDeclarationBlockIndent(stopAtRBrace, state.suppressed))
+                reportedInnerIndent = collector.checkBlockChildIndent(
+                    tokens = tokens,
+                    openLine = openLine,
+                    baseIndent = baseIndent,
+                    alreadyReported = reportedInnerIndent
+                )
             val before = tokens.tokenIndex
             stepDeclaration(scope, state, orderState)
             if (tokens.tokenIndex == before)
@@ -334,12 +554,24 @@ internal class KotlinComplexityParser(
     }
 
     /**
+     * Returns whether indentation checks apply to direct members inside the current container block.
+     *
+     * @param stopAtRBrace True when parsing inside a `{ ... }` container body.
+     * @param suppressed True when `@Suppress` applies to the next declaration.
+     * @return True when [collector] should check child indentation.
+     */
+    private fun shouldCheckDeclarationBlockIndent(stopAtRBrace: Boolean, suppressed: Boolean): Boolean =
+        stopAtRBrace &&
+            styleOptions.enabled &&
+            styleOptions.indentation &&
+            !suppressed
+
+    /**
      * Emits a `test-mockk-extension` violation if a test class used `@MockK` without `MockKExtension`.
      *
      * @param orderState Accumulated block state including MockK property usage and extension flag.
      * @param containerName Simple name of the container leaving scope.
      * @param containerLine Opening line number of the container.
-     * @see [ConventionViolation]
      */
     private fun checkMissingMockKExtension(
         orderState: BlockOrderState,
@@ -366,13 +598,14 @@ internal class KotlinComplexityParser(
      * @param scope Enclosing container names.
      * @param state Mutable modifiers/annotations state for the pending declaration.
      * @param orderState Ordering and MockK usage state for the current container block.
-     * @see [parseDeclarationBlock]
      */
     private fun stepDeclaration(
         scope: List<String>,
         state: DeclarationState,
         orderState: BlockOrderState
     ) {
+        if (styleOptions.enabled && styleOptions.indentation && !state.suppressed)
+            collector.checkLineIndentation(tokens)
         when (tokens.kind) {
             TokenKind.KW_PACKAGE -> parsePackageHeader()
             TokenKind.KW_IMPORT -> parseImportHeader()
@@ -381,7 +614,10 @@ internal class KotlinComplexityParser(
             TokenKind.KW_ENUM -> stepEnumKeyword(state)
             TokenKind.KW_CLASS,
             TokenKind.KW_INTERFACE,
-            TokenKind.KW_OBJECT -> handleContainerDeclaration(scope, state, orderState)
+            TokenKind.KW_OBJECT -> {
+                markDeclarationStartIfUnset(state)
+                handleContainerDeclaration(scope, state, orderState)
+            }
             TokenKind.KW_FUN -> {
                 markDeclarationStartIfUnset(state)
                 parseMemberFunction(scope, state, orderState)
@@ -412,7 +648,6 @@ internal class KotlinComplexityParser(
      *
      * @param scope Enclosing container names.
      * @param state Pending declaration state.
-     * @see [skipAnnotation]
      */
     private fun stepAnnotationDeclaration(scope: List<String>, state: DeclarationState) {
         markDeclarationStartIfUnset(state)
@@ -423,7 +658,6 @@ internal class KotlinComplexityParser(
      * Marks `companion` modifier presence before a `companion object` declaration.
      *
      * @param state Pending declaration state.
-     * @see [stepDeclaration]
      */
     private fun stepCompanionKeyword(state: DeclarationState) {
         markDeclarationStartIfUnset(state)
@@ -437,7 +671,6 @@ internal class KotlinComplexityParser(
      * Marks `enum` modifier presence before an `enum class` declaration.
      *
      * @param state Pending declaration state.
-     * @see [stepDeclaration]
      */
     private fun stepEnumKeyword(state: DeclarationState) {
         markDeclarationStartIfUnset(state)
@@ -453,7 +686,6 @@ internal class KotlinComplexityParser(
      * @param scope Enclosing container names.
      * @param state Pending declaration state.
      * @param orderState Container ordering state.
-     * @see [parseSecondaryConstructor]
      */
     private fun stepConstructorDeclaration(
         scope: List<String>,
@@ -472,7 +704,6 @@ internal class KotlinComplexityParser(
      * @param scope Enclosing container names.
      * @param state Pending declaration state.
      * @param orderState Container ordering state.
-     * @see [parseClassInitializer]
      */
     private fun stepInitDeclaration(
         scope: List<String>,
@@ -489,12 +720,12 @@ internal class KotlinComplexityParser(
      * Captures the starting token index and line number of a declaration if not already set.
      *
      * @param state Pending declaration state.
-     * @see [DeclarationState]
      */
     private fun markDeclarationStartIfUnset(state: DeclarationState) {
         if (state.startTokenIndex < 0) {
             state.startTokenIndex = tokens.tokenIndex
             state.startLine = tokens.line
+            state.startIndent = tokens.lineIndent
         }
     }
 
@@ -505,7 +736,6 @@ internal class KotlinComplexityParser(
      * @param state Pending declaration state.
      * @param orderState Enclosing container ordering state.
      * @param overrideLine Optional start line when preceded by `fun` (`fun interface`).
-     * @see [parseContainerBody]
      */
     private fun handleContainerDeclaration(
         scope: List<String>,
@@ -516,18 +746,38 @@ internal class KotlinComplexityParser(
         val isCompanionObject = tokens.kind == TokenKind.KW_OBJECT && state.pendingCompanion
         val containerKind = tokens.kind
         val containerLine = overrideLine ?: tokens.line
+        val headerIndent = if (state.startIndent >= 0)
+            state.startIndent
+        else
+            tokens.lineIndent
         val wasAfterNonConstant = orderState.seenNonConstantMember
         val wasAfterNonNested = orderState.seenNonNestedMember
         val suppressed = state.suppressed
         val visibility = state.visibility
         val isNestedTest = state.isNestedTestAnnotated
         val hasDisplayName = state.hasDisplayName
+        val isSerializable = state.hasSerializableAnnotation
         val effectiveMockKExtension = orderState.hasMockKExtension || state.hasMockKExtension || suppressed
+        val hasForbiddenSee = kdocOptions.enabled &&
+            kdocOptions.forbidSee &&
+            !suppressed &&
+            tokens.kdocBuffer?.isAttachedTo(state.startTokenIndex) == true &&
+            tokens.kdocBuffer.hasSee
 
         if (isCompanionObject)
             orderState.seenNonNestedMember = true
 
         val containerName = readContainerNameBeforeHeader(isCompanionObject)
+        if (hasForbiddenSee) {
+            collector.addKDoc(
+                KDocViolation(
+                    displayPath,
+                    qualify(scope, containerName),
+                    containerLine,
+                    KDocBuffer.FORBIDDEN_SEE_TAG
+                )
+            )
+        }
         checkContainerConventionsAndOrder(
             scope = scope,
             containerKind = containerKind,
@@ -544,6 +794,9 @@ internal class KotlinComplexityParser(
             scope = scope,
             name = containerName,
             containerLine = containerLine,
+            headerIndent = headerIndent,
+            isInterface = containerKind == TokenKind.KW_INTERFACE,
+            isSerializable = isSerializable,
             isEnum = state.pendingEnum,
             suppressed = suppressed,
             effectiveMockKExtension = effectiveMockKExtension
@@ -565,7 +818,6 @@ internal class KotlinComplexityParser(
      *
      * @param isCompanionObject True when parsing a `companion object`.
      * @return Simple container name, `Companion`, or `<anonymous>`.
-     * @see [resolveContainerName]
      */
     private fun readContainerNameBeforeHeader(isCompanionObject: Boolean): String {
         val containerKind = tokens.kind
@@ -593,7 +845,6 @@ internal class KotlinComplexityParser(
      * @param hasDisplayName True when annotated with `@DisplayName`.
      * @param wasAfterNonNested True if non-nested members appeared earlier in [scope].
      * @param suppressed True when annotated with `@Suppress`.
-     * @see [handleContainerDeclaration]
      */
     private fun checkContainerConventionsAndOrder(
         scope: List<String>,
@@ -644,7 +895,6 @@ internal class KotlinComplexityParser(
      * @param containerLine Opening line number of the container.
      * @param visibility Resolved visibility modifier.
      * @param suppressed True when annotated with `@Suppress`.
-     * @see [ConventionViolation]
      */
     private fun checkTopLevelContainerConventions(
         containerKind: TokenKind,
@@ -678,7 +928,6 @@ internal class KotlinComplexityParser(
      * @param isNestedTest True for `@Nested` test classes (exempt).
      * @param wasAfterNonNested True when non-nested members preceded this declaration.
      * @param suppressed True when annotated with `@Suppress`.
-     * @see [NestedClassOrderViolation]
      */
     private fun checkNestedContainerOrder(
         scope: List<String>,
@@ -710,7 +959,6 @@ internal class KotlinComplexityParser(
      * @param hasDisplayName True when `@DisplayName` is present.
      * @param suppressed True when annotated with `@Suppress`.
      * @return True when a `test-display-name` violation should be reported.
-     * @see [checkContainerConventionsAndOrder]
      */
     private fun isMissingNestedDisplayName(
         isNestedTest: Boolean,
@@ -734,7 +982,6 @@ internal class KotlinComplexityParser(
      * @param suppressed True when annotated with `@Suppress`.
      * @param containerLine Opening line number of the companion object.
      * @param orderState Enclosing block ordering state.
-     * @see [ConstantOrderViolation]
      */
     private fun recordCompanionConstantOrder(
         scope: List<String>,
@@ -768,7 +1015,6 @@ internal class KotlinComplexityParser(
      * @param scope Enclosing container names.
      * @param state Pending declaration state.
      * @param orderState Enclosing block ordering state.
-     * @see [parseProperty]
      */
     private fun handlePropertyDeclaration(
         scope: List<String>,
@@ -780,6 +1026,8 @@ internal class KotlinComplexityParser(
         val propLine = tokens.line
         val isConst = state.isConst
         val suppressed = state.suppressed
+        val isOpenOrAbstract = state.isOpenOrAbstract
+        val isOverride = state.isOverride
         val visibility = state.visibility
         val hasAttachedKDoc = isPropertyKDocForbidden(state)
         if (scope.isNotEmpty() && state.hasMockKPropertyAnnotation && !suppressed)
@@ -787,6 +1035,13 @@ internal class KotlinComplexityParser(
 
         val propName = parseProperty(suppressed)
         val propEndLine = tokens.previousLine
+        val immutableEligible = evaluateImmutablePropertyState(
+            propName = propName,
+            isVal = isVal,
+            isOverride = isOverride,
+            isOpenOrAbstract = isOpenOrAbstract,
+            suppressed = suppressed
+        )
         if (hasAttachedKDoc) {
             collector.addKDoc(
                 KDocViolation(
@@ -809,6 +1064,32 @@ internal class KotlinComplexityParser(
         resetNonPropertyDeclarationState(state)
         state.lastPropertyName = propName
         state.lastPropertyEndLine = propEndLine
+        state.lastPropertyIsImmutableEligible = immutableEligible
+        state.lastPropertySuppressed = suppressed
+    }
+
+    /**
+     * Records an initialized immutable container `val` and returns whether an uninitialized `val`
+     * is eligible for `immutable-val-getter` inspection.
+     *
+     * @param propName Declared property identifier.
+     * @param isVal True when declared with `val`.
+     * @param isOverride True when annotated/modified with `override`.
+     * @param isOpenOrAbstract True when modified with `open` or `abstract`.
+     * @param suppressed True when `@Suppress` applies to the property.
+     * @return True when a trailing `get()` accessor should be checked as a pure getter.
+     */
+    private fun evaluateImmutablePropertyState(
+        propName: String,
+        isVal: Boolean,
+        isOverride: Boolean,
+        isOpenOrAbstract: Boolean,
+        suppressed: Boolean
+    ): Boolean {
+        val baseImmutable = isVal && !isOverride && !isOpenOrAbstract
+        if (baseImmutable && lastPropHasInitializer && containerStack.isNotEmpty())
+            containerStack[containerStack.lastIndex].immutableValNames.add(propName)
+        return baseImmutable && !lastPropHasInitializer && !suppressed
     }
 
     /**
@@ -816,7 +1097,6 @@ internal class KotlinComplexityParser(
      *
      * @param state Pending declaration state holding [DeclarationState.startTokenIndex].
      * @return True when a forbidden property KDoc violation applies.
-     * @see [KDocBuffer]
      */
     private fun isPropertyKDocForbidden(state: DeclarationState): Boolean {
         if (!kdocOptions.enabled || !kdocOptions.forbidOnProperties || state.suppressed)
@@ -829,7 +1109,6 @@ internal class KotlinComplexityParser(
      *
      * @param suppressed True when the declaration or enclosing class is `@Suppress`-annotated.
      * @return True when `dto-nullable-default` should be enforced.
-     * @see [ConventionOptions]
      */
     private fun isDtoNullableDefaultRuleActive(suppressed: Boolean): Boolean =
         conventionOptions.enabled &&
@@ -845,7 +1124,6 @@ internal class KotlinComplexityParser(
      * @param suppressed True when annotated with `@Suppress`.
      * @param name Declared symbol name.
      * @param line Declaration line number.
-     * @see [ConventionViolation]
      */
     private fun checkTopLevelInternalConvention(
         scope: List<String>,
@@ -876,7 +1154,6 @@ internal class KotlinComplexityParser(
      * @param isConst True when modified with `const`.
      * @param suppressed True when annotated with `@Suppress`.
      * @param orderState Enclosing block ordering state.
-     * @see [ConstantOrderViolation]
      */
     private fun recordPropertyOrder(
         scope: List<String>,
@@ -913,7 +1190,6 @@ internal class KotlinComplexityParser(
      *
      * @param name Declared property identifier.
      * @return True when [name] is at least 2 uppercase/digit/underscore chars starting with `A..Z`.
-     * @see [recordPropertyOrder]
      */
     private fun isConstantName(name: String): Boolean {
         if (name.length < 2 || name[0] !in 'A'..'Z')
@@ -928,8 +1204,6 @@ internal class KotlinComplexityParser(
 
     /**
      * Consumes a `package` header while disabling identifier usage and pattern tracking.
-     *
-     * @see [checkMissingPackage]
      */
     private fun parsePackageHeader() {
         hasPackageDeclaration = true
@@ -950,8 +1224,6 @@ internal class KotlinComplexityParser(
 
     /**
      * Consumes an `import` directive and registers non-wildcard, non-operator imports.
-     *
-     * @see [UnusedImportTracker]
      */
     private fun parseImportHeader() {
         val importLine = tokens.line
@@ -972,7 +1244,6 @@ internal class KotlinComplexityParser(
      * Reads the dot-separated import path and effective simple name (or alias) from an `import`.
      *
      * @return Pair of full import path and effective simple identifier, or null for wildcards/operators.
-     * @see [parseImportHeader]
      */
     private fun readImportPathAndName(): Pair<String, String>? {
         val pathBuilder = StringBuilder()
@@ -1011,7 +1282,6 @@ internal class KotlinComplexityParser(
      *
      * @param kind Current [TokenKind].
      * @return True for identifiers or soft keywords.
-     * @see [readImportPathAndName]
      */
     private fun isImportNameToken(kind: TokenKind): Boolean =
         kind == TokenKind.IDENTIFIER || isSoftKeywordToken(kind)
@@ -1021,7 +1291,6 @@ internal class KotlinComplexityParser(
      *
      * @param pathBuilder Buffer holding the base import path.
      * @return Alias identifier if present, or null otherwise.
-     * @see [readImportPathAndName]
      */
     private fun readOptionalImportAlias(pathBuilder: StringBuilder): String? {
         if (tokens.kind != TokenKind.KW_AS || tokens.hadNewlineBefore)
@@ -1041,7 +1310,6 @@ internal class KotlinComplexityParser(
      *
      * @param kind Token classification to test.
      * @return True when [kind] is a soft Kotlin keyword.
-     * @see [TokenKind]
      */
     private fun isSoftKeywordToken(kind: TokenKind): Boolean =
         when (kind) {
@@ -1059,7 +1327,6 @@ internal class KotlinComplexityParser(
      *
      * @param scope Enclosing container names.
      * @param state Pending declaration state.
-     * @see [parsePropertyAccessor]
      */
     private fun stepDeclarationIdentifier(scope: List<String>, state: DeclarationState) {
         val propertyName = state.lastPropertyName
@@ -1068,6 +1335,10 @@ internal class KotlinComplexityParser(
                 state.startLine
             else
                 tokens.line
+            val accessorIndent = if (state.startIndent >= 0)
+                state.startIndent
+            else
+                tokens.lineIndent
             if (isAccessorSameLineViolation(accessorStartLine, state)) {
                 collector.addStyle(
                     "accessor-newline",
@@ -1075,8 +1346,16 @@ internal class KotlinComplexityParser(
                     "Property accessor '${tokens.text}' for '$propertyName' must be placed on a new line."
                 )
             }
-            parsePropertyAccessor(scope, propertyName, state.suppressed)
+            parsePropertyAccessor(
+                scope = scope,
+                propName = propertyName,
+                suppressed = state.suppressed || state.lastPropertySuppressed,
+                immutableEligible = state.lastPropertyIsImmutableEligible,
+                accessorIndent = accessorIndent
+            )
             state.lastPropertyEndLine = tokens.previousLine
+            state.lastPropertyIsImmutableEligible = false
+            state.lastPropertySuppressed = false
             resetNonPropertyDeclarationState(state)
             return
         }
@@ -1090,7 +1369,6 @@ internal class KotlinComplexityParser(
      * @param accessorStartLine Starting line of the accessor (including its modifiers/annotations).
      * @param state Pending declaration state holding [DeclarationState.lastPropertyEndLine].
      * @return True when an `accessor-newline` style violation applies.
-     * @see [StyleOptions]
      */
     private fun isAccessorSameLineViolation(accessorStartLine: Int, state: DeclarationState): Boolean {
         if (!styleOptions.enabled || !styleOptions.accessorNewLine || state.suppressed)
@@ -1102,7 +1380,6 @@ internal class KotlinComplexityParser(
      * Updates [state] if the current identifier is a Kotlin declaration modifier word.
      *
      * @param state Pending declaration state.
-     * @see [isModifierWord]
      */
     private fun applyModifierIfPresent(state: DeclarationState) {
         if (!isModifierWord(tokens.text)) {
@@ -1123,6 +1400,8 @@ internal class KotlinComplexityParser(
                 state.isOverride = true
                 state.excludedFromUnused = true
             }
+            tokens.textEquals("open") ||
+                tokens.textEquals("abstract") -> state.isOpenOrAbstract = true
             isExclusionModifier() -> state.excludedFromUnused = true
         }
     }
@@ -1131,7 +1410,6 @@ internal class KotlinComplexityParser(
      * Returns whether the current modifier token excludes a function from unused-function reporting.
      *
      * @return True for `operator`, `abstract`, `expect`, `actual`, or `external`.
-     * @see [applyModifierIfPresent]
      */
     private fun isExclusionModifier(): Boolean =
         tokens.textEquals("operator") ||
@@ -1144,11 +1422,12 @@ internal class KotlinComplexityParser(
      * Resets all pending declaration metadata including the trailing property accessor context.
      *
      * @param state Pending declaration state.
-     * @see [resetNonPropertyDeclarationState]
      */
     private fun resetDeclarationState(state: DeclarationState) {
         state.lastPropertyName = null
         state.lastPropertyEndLine = -1
+        state.lastPropertyIsImmutableEligible = false
+        state.lastPropertySuppressed = false
         resetNonPropertyDeclarationState(state)
     }
 
@@ -1156,21 +1435,23 @@ internal class KotlinComplexityParser(
      * Resets modifier and annotation state while keeping trailing property accessor context intact.
      *
      * @param state Pending declaration state.
-     * @see [DeclarationState]
      */
     private fun resetNonPropertyDeclarationState(state: DeclarationState) {
         state.startTokenIndex = -1
         state.startLine = -1
+        state.startIndent = -1
         state.pendingCompanion = false
         state.pendingEnum = false
         state.visibility = "public"
         state.isOverride = false
+        state.isOpenOrAbstract = false
         state.isConst = false
         state.isTestAnnotated = false
         state.isTestMethodAnnotated = false
         state.hasAtTestAnnotation = false
         state.isNestedTestAnnotated = false
         state.hasDisplayName = false
+        state.hasSerializableAnnotation = false
         state.hasMockKExtension = false
         state.hasMockKPropertyAnnotation = false
         state.suppressed = false
@@ -1181,7 +1462,6 @@ internal class KotlinComplexityParser(
      * Returns whether the current identifier is `get` or `set`.
      *
      * @return True for `get` or `set`.
-     * @see [stepDeclarationIdentifier]
      */
     private fun isPropertyAccessorToken(): Boolean =
         tokens.text == "get" || tokens.text == "set"
@@ -1191,7 +1471,6 @@ internal class KotlinComplexityParser(
      *
      * @param word Identifier text to check.
      * @return True when [word] is a declaration modifier.
-     * @see [MODIFIER_WORDS]
      */
     private fun isModifierWord(word: String): Boolean =
         word in MODIFIER_WORDS
@@ -1200,17 +1479,31 @@ internal class KotlinComplexityParser(
      * Parses enum entry declarations up to `;` or `}`, checking forbidden KDoc on each entry.
      *
      * @param scope Enclosing enum class scope.
-     * @see [checkEnumEntryKDoc]
+     * @param openLine One-based opening line number of `{`.
+     * @param baseIndent Expected leading indentation of the enum header.
+     * @return True if an indentation violation was already emitted inside the enum body.
      */
-    private fun parseEnumEntries(scope: List<String>) {
+    private fun parseEnumEntries(
+        scope: List<String>,
+        openLine: Int,
+        baseIndent: Int
+    ): Boolean {
+        var reportedInnerIndent = false
         while (tokens.kind != TokenKind.EOF && tokens.kind != TokenKind.RBRACE) {
             if (tokens.kind == TokenKind.SEMICOLON) {
                 tokens.advance()
-                return
+                return reportedInnerIndent
             }
+            if (styleOptions.enabled && styleOptions.indentation)
+                reportedInnerIndent = collector.checkBlockChildIndent(
+                    tokens = tokens,
+                    openLine = openLine,
+                    baseIndent = baseIndent,
+                    alreadyReported = reportedInnerIndent
+                )
             val entryMeta = skipEnumEntryAnnotations()
             if (tokens.kind != TokenKind.IDENTIFIER)
-                return
+                return reportedInnerIndent
             val entryStartToken = if (entryMeta.first >= 0)
                 entryMeta.first
             else
@@ -1220,13 +1513,13 @@ internal class KotlinComplexityParser(
             tokens.advance()
             consumeEnumEntryTail(scope, entryName)
         }
+        return reportedInnerIndent
     }
 
     /**
      * Skips annotations on an enum entry and captures its first token index and suppression status.
      *
      * @return Pair of first annotation token index (or `-1`) and whether `@Suppress` was present.
-     * @see [parseEnumEntries]
      */
     private fun skipEnumEntryAnnotations(): Pair<Int, Boolean> {
         var firstToken = -1
@@ -1246,7 +1539,6 @@ internal class KotlinComplexityParser(
      * @param scope Enclosing enum class scope.
      * @param startToken Token index of the enum entry's first annotation or identifier.
      * @param suppressed True when `@Suppress` applies to the enum entry.
-     * @see [KDocBuffer]
      */
     private fun checkEnumEntryKDoc(scope: List<String>, startToken: Int, suppressed: Boolean) {
         if (!kdocOptions.enabled || !kdocOptions.forbidOnProperties || suppressed)
@@ -1268,12 +1560,13 @@ internal class KotlinComplexityParser(
      *
      * @param scope Enclosing enum class scope.
      * @param entryName Identifier of the enum entry.
-     * @see [parseEnumEntries]
      */
     private fun consumeEnumEntryTail(scope: List<String>, entryName: String) {
         if (tokens.kind == TokenKind.LPAREN)
             skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
         if (tokens.kind == TokenKind.LBRACE) {
+            val openLine = tokens.line
+            val baseIndent = tokens.lineIndent
             tokens.advance()
             parseDeclarationBlock(
                 scope = scope + entryName,
@@ -1281,7 +1574,9 @@ internal class KotlinComplexityParser(
                 isEnumBody = false,
                 enclosingMockKExtension = false,
                 containerName = entryName,
-                containerLine = tokens.line
+                containerLine = openLine,
+                openLine = openLine,
+                baseIndent = baseIndent
             )
         }
         if (tokens.kind == TokenKind.COMMA)
@@ -1294,33 +1589,48 @@ internal class KotlinComplexityParser(
      * @param scope Enclosing container names.
      * @param name Simple name of the container.
      * @param containerLine Opening line number of the container.
+     * @param headerIndent Leading space indent of the container declaration header.
+     * @param isInterface True for `interface` declarations.
+     * @param isSerializable True when annotated with `@Serializable`.
      * @param isEnum True for `enum class` declarations.
      * @param suppressed True when annotated with `@Suppress`.
      * @param effectiveMockKExtension True if MockK extension applies to this class.
      * @return True if constants were declared inside this container.
-     * @see [parseDeclarationBlock]
      */
     private fun parseContainerBody(
         scope: List<String>,
         name: String,
         containerLine: Int,
+        headerIndent: Int,
+        isInterface: Boolean,
+        isSerializable: Boolean,
         isEnum: Boolean,
         suppressed: Boolean,
         effectiveMockKExtension: Boolean
     ): Boolean {
         val childScope = scope + name
-        skipContainerHeader(childScope, suppressed)
-        if (tokens.kind != TokenKind.LBRACE)
-            return false
-        tokens.advance()
-        return parseDeclarationBlock(
-            scope = childScope,
-            stopAtRBrace = true,
-            isEnumBody = isEnum,
-            enclosingMockKExtension = effectiveMockKExtension,
-            containerName = name,
-            containerLine = containerLine
-        )
+        val valState = ContainerValState(isInterface = isInterface, isSerializable = isSerializable)
+        containerStack.add(valState)
+        try {
+            skipContainerHeader(childScope, suppressed)
+            if (tokens.kind != TokenKind.LBRACE)
+                return false
+            val openLine = tokens.line
+            val baseIndent = minOf(headerIndent, tokens.lineIndent)
+            tokens.advance()
+            return parseDeclarationBlock(
+                scope = childScope,
+                stopAtRBrace = true,
+                isEnumBody = isEnum,
+                enclosingMockKExtension = effectiveMockKExtension,
+                containerName = name,
+                containerLine = containerLine,
+                openLine = openLine,
+                baseIndent = baseIndent
+            )
+        } finally {
+            containerStack.removeAt(containerStack.lastIndex)
+        }
     }
 
     /**
@@ -1330,7 +1640,6 @@ internal class KotlinComplexityParser(
      * @param isCompanion True when preceded by `companion`.
      * @param declaredName Explicit identifier name, or null for unnamed declarations.
      * @return Qualified segment name for diagnostics.
-     * @see [handleContainerDeclaration]
      */
     private fun resolveContainerName(
         containerKind: TokenKind,
@@ -1347,7 +1656,6 @@ internal class KotlinComplexityParser(
      *
      * @param classScope Qualified scope of the container being parsed.
      * @param classSuppressed True when the container is `@Suppress`-annotated.
-     * @see [inspectPrimaryConstructorParams]
      */
     private fun skipContainerHeader(classScope: List<String>, classSuppressed: Boolean) {
         if (tokens.kind == TokenKind.LT)
@@ -1371,7 +1679,6 @@ internal class KotlinComplexityParser(
      *
      * @param classScope Qualified scope of the owning class.
      * @param classSuppressed True when the class is `@Suppress`-annotated.
-     * @see [inspectPrimaryConstructorParams]
      */
     private fun skipOptionalPrimaryConstructor(classScope: List<String>, classSuppressed: Boolean) {
         if (tokens.kind == TokenKind.LPAREN) {
@@ -1400,7 +1707,6 @@ internal class KotlinComplexityParser(
      * Returns whether the current token can precede `constructor` in a primary constructor header.
      *
      * @return True for `@` annotations or modifier words.
-     * @see [skipOptionalPrimaryConstructor]
      */
     private fun isConstructorModifierToken(): Boolean =
         tokens.kind == TokenKind.AT ||
@@ -1411,7 +1717,6 @@ internal class KotlinComplexityParser(
      *
      * @param classScope Qualified scope of the owning class.
      * @param classSuppressed True when the owning class is `@Suppress`-annotated.
-     * @see [parsePrimaryConstructorParam]
      */
     private fun inspectPrimaryConstructorParams(classScope: List<String>, classSuppressed: Boolean) {
         if (tokens.kind != TokenKind.LPAREN)
@@ -1434,12 +1739,13 @@ internal class KotlinComplexityParser(
      *
      * @param classScope Qualified scope of the owning class.
      * @param classSuppressed True when the owning class is `@Suppress`-annotated.
-     * @see [checkConstructorPropertyKDoc]
      */
     private fun parsePrimaryConstructorParam(classScope: List<String>, classSuppressed: Boolean) {
         var paramStartToken = -1
         var paramSuppressed = classSuppressed
         var isProperty = false
+        var isValProperty = false
+        var isOverridable = false
         var lastName: String? = null
         var paramLine = tokens.line
 
@@ -1448,16 +1754,23 @@ internal class KotlinComplexityParser(
                 paramStartToken = tokens.tokenIndex
             when (tokens.kind) {
                 TokenKind.AT -> {
-                    if (skipAnnotationAndCaptureSuppress())
-                        paramSuppressed = true
+                    paramSuppressed = paramSuppressed || skipAnnotationAndCaptureSuppress()
                     lastName = null
                 }
-                TokenKind.KW_VAL, TokenKind.KW_VAR -> {
+                TokenKind.KW_VAL -> {
                     isProperty = true
+                    isValProperty = true
+                    lastName = null
+                    tokens.advance()
+                }
+                TokenKind.KW_VAR -> {
+                    isProperty = true
+                    isValProperty = false
                     lastName = null
                     tokens.advance()
                 }
                 else -> {
+                    isOverridable = isOverridable || (!isProperty && isOverridableParamModifier())
                     lastName = tokens.text
                     paramLine = tokens.line
                     tokens.advance()
@@ -1465,6 +1778,7 @@ internal class KotlinComplexityParser(
             }
         }
 
+        recordImmutableConstructorParam(isValProperty, isOverridable, lastName)
         checkConstructorPropertyKDoc(classScope, lastName, paramLine, paramStartToken, isProperty, paramSuppressed)
 
         var isNullableType = false
@@ -1480,16 +1794,43 @@ internal class KotlinComplexityParser(
     }
 
     /**
+     * Registers a non-overridable primary constructor `val` parameter in the current container.
+     *
+     * @param isValProperty True when the parameter is a `val` property.
+     * @param isOverridable True when marked `open`, `abstract`, or `override`.
+     * @param paramName Parameter identifier, or null when absent.
+     */
+    private fun recordImmutableConstructorParam(
+        isValProperty: Boolean,
+        isOverridable: Boolean,
+        paramName: String?
+    ) {
+        if (!isValProperty || isOverridable || paramName == null)
+            return
+        if (containerStack.isNotEmpty())
+            containerStack[containerStack.lastIndex].immutableValNames.add(paramName)
+    }
+
+    /**
      * Returns whether the current token belongs to the header/modifiers/name of a parameter.
      *
      * @return True for `@`, `val`, `var`, or identifiers.
-     * @see [parsePrimaryConstructorParam]
      */
     private fun isParamHeaderToken(): Boolean =
         tokens.kind == TokenKind.AT ||
             tokens.kind == TokenKind.KW_VAL ||
             tokens.kind == TokenKind.KW_VAR ||
             tokens.kind == TokenKind.IDENTIFIER
+
+    /**
+     * Returns whether the current identifier modifier marks a constructor property overridable.
+     *
+     * @return True for `override`, `open`, or `abstract`.
+     */
+    private fun isOverridableParamModifier(): Boolean =
+        tokens.textEquals("override") ||
+            tokens.textEquals("open") ||
+            tokens.textEquals("abstract")
 
     /**
      * Emits a forbidden-KDoc violation when a primary constructor `val`/`var` property has KDoc.
@@ -1500,7 +1841,6 @@ internal class KotlinComplexityParser(
      * @param paramStartToken Starting token index of the parameter declaration.
      * @param isProperty True when declared with `val` or `var`.
      * @param paramSuppressed True when `@Suppress` applies to the parameter or class.
-     * @see [KDocBuffer]
      */
     private fun checkConstructorPropertyKDoc(
         classScope: List<String>,
@@ -1530,7 +1870,6 @@ internal class KotlinComplexityParser(
      * Skips a primary constructor parameter type annotation and reports whether it is nullable.
      *
      * @return True when the top-level type ends with `?`.
-     * @see [checkDtoConstructorNullableDefault]
      */
     private fun skipConstructorParamType(): Boolean {
         var lastWasQuestion = false
@@ -1570,7 +1909,6 @@ internal class KotlinComplexityParser(
      * @param isProperty True when declared with `val` or `var`.
      * @param isNullableType True when the parameter type is nullable at top level.
      * @param paramSuppressed True when `@Suppress` applies.
-     * @see [ConventionViolation]
      */
     private fun checkDtoConstructorNullableDefault(
         paramName: String?,
@@ -1596,8 +1934,6 @@ internal class KotlinComplexityParser(
 
     /**
      * Skips remaining tokens of a primary constructor default expression while tracking calls.
-     *
-     * @see [stepDefaultToken]
      */
     private fun skipConstructorParamDefault() {
         var prevKind: TokenKind? = null
@@ -1615,7 +1951,6 @@ internal class KotlinComplexityParser(
      * @param current Current [TokenKind].
      * @param prevKind Immediately preceding [TokenKind].
      * @return Normalized trailing [TokenKind] for callable-site detection.
-     * @see [skipConstructorParamDefault]
      */
     private fun stepDefaultToken(current: TokenKind, prevKind: TokenKind?): TokenKind {
         when (current) {
@@ -1649,7 +1984,6 @@ internal class KotlinComplexityParser(
      * Skips a container's `: SuperType(...)` list and analyzes any `by` delegation expression.
      *
      * @param suppressed True when the container is `@Suppress`-annotated.
-     * @see [stepSuperTypeToken]
      */
     private fun skipSuperTypeList(suppressed: Boolean) {
         var expectType = true
@@ -1666,7 +2000,6 @@ internal class KotlinComplexityParser(
      *
      * @param expectType True when another type name or separator is expected.
      * @return True when the supertype list terminates here.
-     * @see [skipSuperTypeList]
      */
     private fun isSuperTypeTerminator(expectType: Boolean): Boolean {
         val kind = tokens.kind
@@ -1683,7 +2016,6 @@ internal class KotlinComplexityParser(
      * @param expectType True when a type name is expected next.
      * @param suppressed True when the container is `@Suppress`-annotated.
      * @return Updated `expectType` state, or null if the supertype list ended.
-     * @see [skipSuperTypeList]
      */
     private fun stepSuperTypeToken(expectType: Boolean, suppressed: Boolean): Boolean? =
         when (tokens.kind) {
@@ -1714,7 +2046,6 @@ internal class KotlinComplexityParser(
      *
      * @param expectType True when an identifier is valid at this position.
      * @return `false` if consumed, or null if unexpected.
-     * @see [stepSuperTypeToken]
      */
     private fun stepSuperTypeIdentifier(expectType: Boolean): Boolean? {
         if (!expectType)
@@ -1725,8 +2056,6 @@ internal class KotlinComplexityParser(
 
     /**
      * Skips generic type constraints inside a `where` clause up to `{`, `}`, or `;`.
-     *
-     * @see [skipContainerHeader]
      */
     private fun skipWhereClause() {
         while (tokens.kind != TokenKind.EOF) {
@@ -1744,7 +2073,6 @@ internal class KotlinComplexityParser(
      *
      * @param kind Current [TokenKind].
      * @return True for `{`, `}`, or `;`.
-     * @see [skipWhereClause]
      */
     private fun isWhereTerminator(kind: TokenKind): Boolean =
         kind == TokenKind.LBRACE || kind == TokenKind.RBRACE || kind == TokenKind.SEMICOLON
@@ -1755,7 +2083,6 @@ internal class KotlinComplexityParser(
      * @param scope Enclosing container names.
      * @param state Pending declaration state.
      * @param orderState Enclosing block ordering state.
-     * @see [scoreMemberFunctionBody]
      */
     private fun parseMemberFunction(
         scope: List<String>,
@@ -1763,8 +2090,13 @@ internal class KotlinComplexityParser(
         orderState: BlockOrderState
     ) {
         val funLine = tokens.line
+        val headerIndent = if (state.startIndent >= 0)
+            state.startIndent
+        else
+            tokens.lineIndent
         tokens.advance()
         if (tokens.kind == TokenKind.KW_INTERFACE) {
+            markDeclarationStartIfUnset(state)
             handleContainerDeclaration(scope, state, orderState, overrideLine = funLine)
             return
         }
@@ -1776,6 +2108,7 @@ internal class KotlinComplexityParser(
         val needsKDocCheck = shouldValidateKDoc(state, fnName)
         val hasAttachedKDoc = needsKDocCheck &&
             tokens.kdocBuffer?.isAttachedTo(state.startTokenIndex) == true
+        val hasForbiddenSee = hasForbiddenAttachedSee(needsKDocCheck, state)
 
         paramNamesScratch.clear()
         if (tokens.kind == TokenKind.LPAREN) {
@@ -1792,6 +2125,10 @@ internal class KotlinComplexityParser(
 
         if (needsKDocCheck)
             validateFunctionKDoc(hasAttachedKDoc, qualifiedName, funLine, isUnitReturn)
+        else if (hasForbiddenSee)
+            collector.addKDoc(
+                KDocViolation(displayPath, qualifiedName, funLine, KDocBuffer.FORBIDDEN_SEE_TAG)
+            )
 
         checkFunctionConventionsAndStyle(scope, state, fnName, fnNameBacktick, qualifiedName, funLine)
 
@@ -1799,7 +2136,22 @@ internal class KotlinComplexityParser(
         if (fnName != null && isRegisterableFunction(hasBody, fnName, state))
             registerDeclaredFunction(qualifiedName, fnName, funLine, state.visibility)
 
-        scoreMemberFunctionBody(bodyStart, fnName, qualifiedName, funLine, state.suppressed)
+        scoreMemberFunctionBody(bodyStart, fnName, qualifiedName, funLine, headerIndent, state.suppressed)
+    }
+
+    /**
+     * Checks whether a function skipped by full KDoc validation still carries a forbidden `@see` tag.
+     *
+     * @param needsKDocCheck True when full KDoc validation already runs on this function.
+     * @param state Pending declaration state.
+     * @return True when [KDocBuffer.FORBIDDEN_SEE_TAG] should be reported.
+     */
+    private fun hasForbiddenAttachedSee(needsKDocCheck: Boolean, state: DeclarationState): Boolean {
+        val enabled = !needsKDocCheck && kdocOptions.enabled && kdocOptions.forbidSee
+        if (!enabled || state.suppressed)
+            return false
+        return tokens.kdocBuffer?.isAttachedTo(state.startTokenIndex) == true &&
+            tokens.kdocBuffer.hasSee
     }
 
     /**
@@ -1809,7 +2161,6 @@ internal class KotlinComplexityParser(
      * @param fnName Function simple identifier.
      * @param state Pending declaration state.
      * @return True when [fnName] is eligible for unused-function reporting.
-     * @see [registerDeclaredFunction]
      */
     private fun isRegisterableFunction(
         hasBody: Boolean,
@@ -1822,7 +2173,6 @@ internal class KotlinComplexityParser(
      * Reads optional return type metadata and locates the start of the function body.
      *
      * @param fnName Function simple identifier (used to detect `main`).
-     * @see [SignatureInfo]
      */
     private fun inspectSignatureAfterParams(fnName: String?) {
         signatureInfo.hasExplicitReturnType = false
@@ -1843,7 +2193,6 @@ internal class KotlinComplexityParser(
      * Detects whether the return type starting after `:` is plain `Unit` (not `Unit?` or functional).
      *
      * @return True when the explicit return type is `Unit`.
-     * @see [inspectSignatureAfterParams]
      */
     private fun checkPlainUnitReturnType(): Boolean {
         if (tokens.kind != TokenKind.IDENTIFIER || !tokens.textEquals("Unit"))
@@ -1864,7 +2213,6 @@ internal class KotlinComplexityParser(
      * @param fnNameBacktick True if [fnName] was backtick-quoted.
      * @param qualifiedName Scope-qualified function name.
      * @param funLine One-based line number of the `fun` keyword.
-     * @see [checkTestMethodConventions]
      */
     private fun checkFunctionConventionsAndStyle(
         scope: List<String>,
@@ -1904,7 +2252,6 @@ internal class KotlinComplexityParser(
      *
      * @param state Pending declaration state.
      * @return True when `explicit-return-type` violation should be emitted.
-     * @see [StyleOptions]
      */
     private fun isMissingExplicitReturnType(state: DeclarationState): Boolean {
         if (!styleOptions.enabled || !styleOptions.explicitReturnType || state.suppressed)
@@ -1919,7 +2266,6 @@ internal class KotlinComplexityParser(
      *
      * @param suppressed True when annotated with `@Suppress`.
      * @return True when `redundant-unit-return-type` violation should be emitted.
-     * @see [StyleOptions]
      */
     private fun isRedundantUnitReturnType(suppressed: Boolean): Boolean {
         if (!styleOptions.enabled || !styleOptions.redundantUnitReturnType || suppressed)
@@ -1934,7 +2280,6 @@ internal class KotlinComplexityParser(
      * @param fnNameBacktick True when the test method name used backticks.
      * @param qualifiedName Scope-qualified function name.
      * @param funLine One-based line number of the `fun` keyword.
-     * @see [ConventionOptions]
      */
     private fun checkTestMethodConventions(
         state: DeclarationState,
@@ -1976,12 +2321,12 @@ internal class KotlinComplexityParser(
      *
      * @param state Pending declaration state.
      * @return True when `test-return-type` violation should be emitted.
-     * @see [ConventionOptions]
      */
     private fun shouldReportTestReturnType(state: DeclarationState): Boolean {
-        if (!conventionOptions.forbidTestReturnType || !state.hasAtTestAnnotation)
-            return false
-        if (!signatureInfo.hasExplicitReturnType)
+        if (!conventionOptions.forbidTestReturnType ||
+            !state.hasAtTestAnnotation ||
+            !signatureInfo.hasExplicitReturnType
+        )
             return false
         return !signatureInfo.isExplicitUnitReturn ||
             !styleOptions.enabled ||
@@ -1995,18 +2340,24 @@ internal class KotlinComplexityParser(
      * @param fnName Function simple identifier for recursion checks.
      * @param qualifiedName Scope-qualified function name.
      * @param funLine One-based line number of the `fun` keyword.
+     * @param headerIndent Leading indentation of the declaration header.
      * @param suppressed True when annotated with `@Suppress`.
-     * @see [scoreFunctionBody]
      */
     private fun scoreMemberFunctionBody(
         bodyStart: TokenKind,
         fnName: String?,
         qualifiedName: String,
         funLine: Int,
+        headerIndent: Int,
         suppressed: Boolean
     ) {
         val increments = when (bodyStart) {
-            TokenKind.LBRACE -> scoreFunctionBody(fnName, isBlock = true, suppressed = suppressed)
+            TokenKind.LBRACE -> scoreFunctionBody(
+                functionName = fnName,
+                isBlock = true,
+                suppressed = suppressed,
+                baseIndent = minOf(headerIndent, tokens.lineIndent)
+            )
             TokenKind.EQ -> {
                 val eqLine = tokens.line
                 tokens.advance()
@@ -2031,7 +2382,6 @@ internal class KotlinComplexityParser(
      * @param eqLine One-based line number of `=`.
      * @param suppressed True when annotated with `@Suppress`.
      * @return True when an `expression-body-newline` violation applies.
-     * @see [StyleOptions]
      */
     private fun isExpressionBodySameLineViolation(eqLine: Int, suppressed: Boolean): Boolean {
         if (!styleOptions.enabled || !styleOptions.expressionBodyNewLine || suppressed)
@@ -2046,7 +2396,6 @@ internal class KotlinComplexityParser(
      * @param qualifiedName Scope-qualified function name.
      * @param funLine One-based line number of the `fun` keyword.
      * @param isUnitReturn True when the function returns `Unit`.
-     * @see [KDocBuffer]
      */
     private fun validateFunctionKDoc(
         hasAttachedKDoc: Boolean,
@@ -2076,7 +2425,6 @@ internal class KotlinComplexityParser(
      * @param state Pending declaration state.
      * @param fnName Simple function name, or null.
      * @return True when the function must carry complete KDoc.
-     * @see [validateFunctionKDoc]
      */
     private fun shouldValidateKDoc(state: DeclarationState, fnName: String?): Boolean {
         if (!kdocOptions.enabled || fnName == null)
@@ -2092,7 +2440,6 @@ internal class KotlinComplexityParser(
      * Reads top-level parameter identifiers from a function parameter list into [target].
      *
      * @param target Reusable list populated with declared parameter names.
-     * @see [stepParameterToken]
      */
     private fun readParameterNames(target: MutableList<String>) {
         tokens.advance()
@@ -2106,7 +2453,6 @@ internal class KotlinComplexityParser(
      *
      * @param state Mutable parameter parsing state.
      * @param target Output list receiving parameter names.
-     * @see [readParameterNames]
      */
     private fun stepParameterToken(state: ParamReadState, target: MutableList<String>) {
         val current = tokens.kind
@@ -2146,7 +2492,6 @@ internal class KotlinComplexityParser(
      * @param state Mutable parameter parsing state.
      * @param target Output list receiving parameter names.
      * @return True when [current] was handled at top level.
-     * @see [stepParameterToken]
      */
     private fun stepTopLevelParamToken(
         current: TokenKind,
@@ -2190,7 +2535,6 @@ internal class KotlinComplexityParser(
      * @param state Mutable parameter parsing state.
      * @param target Output list receiving parameter names.
      * @return True when a parameter name was consumed.
-     * @see [stepTopLevelParamToken]
      */
     private fun captureParamNameIfExpected(
         state: ParamReadState,
@@ -2209,7 +2553,6 @@ internal class KotlinComplexityParser(
      * Returns whether the current identifier is a Kotlin parameter modifier keyword.
      *
      * @return True for `vararg`, `noinline`, or `crossinline`.
-     * @see [captureParamNameIfExpected]
      */
     private fun isParamModifier(): Boolean =
         tokens.textEquals("vararg") ||
@@ -2224,7 +2567,6 @@ internal class KotlinComplexityParser(
      * @param close Closing delimiter kind.
      * @param depth Current nesting depth.
      * @return Updated nesting depth.
-     * @see [stepParameterToken]
      */
     private fun updateBracketDepth(
         current: TokenKind,
@@ -2246,7 +2588,6 @@ internal class KotlinComplexityParser(
      * @param fnName Simple function identifier.
      * @param line One-based line number of the `fun` keyword.
      * @param visibility Visibility modifier (`public`, `internal`, `protected`, or `private`).
-     * @see [FunctionUsageTracker]
      */
     private fun registerDeclaredFunction(
         qualifiedName: String,
@@ -2271,7 +2612,6 @@ internal class KotlinComplexityParser(
      * Reads the simple function name (and tracks whether it used backticks) up to `(` or body start.
      *
      * @return Simple function identifier, or null for anonymous functions.
-     * @see [parseMemberFunction]
      */
     private fun readFunctionNameBeforeParams(): String? {
         if (tokens.kind == TokenKind.LT)
@@ -2308,7 +2648,6 @@ internal class KotlinComplexityParser(
      * Advances past return types, annotations, and `where` clauses to the function body delimiter.
      *
      * @return [TokenKind.LBRACE], [TokenKind.EQ], or [TokenKind.EOF] when bodyless.
-     * @see [inspectSignatureAfterParams]
      */
     private fun seekFunctionBodyStart(): TokenKind {
         while (tokens.kind != TokenKind.EOF) {
@@ -2338,7 +2677,6 @@ internal class KotlinComplexityParser(
      *
      * @param kind Current [TokenKind].
      * @return True when [kind] introduces a following declaration after a newline.
-     * @see [seekFunctionBodyStart]
      */
     private fun isSignatureDeclarationStopToken(kind: TokenKind): Boolean {
         if (!tokens.hadNewlineBefore)
@@ -2364,7 +2702,6 @@ internal class KotlinComplexityParser(
      *
      * @param suppressed True when `@Suppress` applies to the property.
      * @return Parsed property identifier.
-     * @see [handlePropertyDeclaration]
      */
     private fun parseProperty(suppressed: Boolean): String {
         lastPropNullableDefaultNull = false
@@ -2381,7 +2718,6 @@ internal class KotlinComplexityParser(
      * Reads the simple name (or destructuring placeholder) of a `val`/`var` declaration.
      *
      * @return Declared property identifier.
-     * @see [parseProperty]
      */
     private fun readPropertyName(): String {
         if (tokens.kind == TokenKind.LPAREN) {
@@ -2421,7 +2757,6 @@ internal class KotlinComplexityParser(
      *
      * @param suppressed True when `@Suppress` applies to the property.
      * @return True when the property has a nullable top-level type initialized directly to `null`.
-     * @see [skipTypeReference]
      */
     private fun skipPropertyTypeAndInitializer(suppressed: Boolean): Boolean {
         var isNullableType = false
@@ -2430,7 +2765,8 @@ internal class KotlinComplexityParser(
             isNullableType = skipTypeReference()
         }
         var initializedToNull = false
-        if (tokens.kind == TokenKind.EQ || tokens.kind == TokenKind.KW_BY) {
+        lastPropHasInitializer = tokens.kind == TokenKind.EQ || tokens.kind == TokenKind.KW_BY
+        if (lastPropHasInitializer) {
             val isEq = tokens.kind == TokenKind.EQ
             tokens.advance()
             if (isEq && tokens.kind == TokenKind.IDENTIFIER && tokens.textEquals("null")) {
@@ -2449,7 +2785,6 @@ internal class KotlinComplexityParser(
      * Checks whether the token after `= null` cleanly ends the property initializer.
      *
      * @return True when no member access or operator continues the `null` literal.
-     * @see [skipPropertyTypeAndInitializer]
      */
     private fun isSimpleInitializerEnd(): Boolean {
         val k = tokens.kind
@@ -2467,7 +2802,6 @@ internal class KotlinComplexityParser(
      * Skips a Kotlin type reference while tracking whether its top-level form ends with `?`.
      *
      * @return True when the top-level type reference is nullable (`?`).
-     * @see [skipPropertyTypeAndInitializer]
      */
     private fun skipTypeReference(): Boolean {
         var expectMore = true
@@ -2526,7 +2860,6 @@ internal class KotlinComplexityParser(
      *
      * @param kind Current [TokenKind].
      * @return True for `.` or `->`.
-     * @see [skipTypeReference]
      */
     private fun isTypeContinuation(kind: TokenKind): Boolean =
         kind == TokenKind.DOT || kind == TokenKind.ARROW
@@ -2535,7 +2868,6 @@ internal class KotlinComplexityParser(
      * Skips a property initializer expression while running style and MockK checks unless [suppressed].
      *
      * @param suppressed True when `@Suppress` applies to the property.
-     * @see [BodyComplexityScorer]
      */
     private fun skipPropertyInitializerExpression(suppressed: Boolean) {
         createScorer(functionName = null, suppressed = suppressed)
@@ -2548,9 +2880,16 @@ internal class KotlinComplexityParser(
      * @param scope Enclosing container names.
      * @param propName Owning property identifier.
      * @param suppressed True when `@Suppress` applies to the accessor or property.
-     * @see [stepDeclarationIdentifier]
+     * @param immutableEligible True when the property is a non-overridable uninitialized `val`.
+     * @param accessorIndent Leading indentation of the accessor header.
      */
-    private fun parsePropertyAccessor(scope: List<String>, propName: String, suppressed: Boolean) {
+    private fun parsePropertyAccessor(
+        scope: List<String>,
+        propName: String,
+        suppressed: Boolean,
+        immutableEligible: Boolean,
+        accessorIndent: Int
+    ) {
         val accessorWord = tokens.text
         val accessorLine = tokens.line
         tokens.advance()
@@ -2560,7 +2899,12 @@ internal class KotlinComplexityParser(
 
         val bodyStart = seekFunctionBodyStart()
         if (bodyStart == TokenKind.LBRACE) {
-            val increments = scoreFunctionBody(functionName = null, isBlock = true, suppressed = suppressed)
+            val increments = scoreFunctionBody(
+                functionName = null,
+                isBlock = true,
+                suppressed = suppressed,
+                baseIndent = minOf(accessorIndent, tokens.lineIndent)
+            )
             if (scoreComplexity)
                 recordReport(scope, "$propName.$accessorWord", accessorLine, increments)
         } else if (bodyStart == TokenKind.EQ) {
@@ -2573,11 +2917,12 @@ internal class KotlinComplexityParser(
                     "Expression body of '$propName.$accessorWord' must start on the line following '='."
                 )
             }
-            val increments = scoreFunctionBody(
-                functionName = null,
-                isBlock = false,
-                stopAtAccessor = true,
-                suppressed = suppressed
+            val increments = scoreAndInspectExpressionGetter(
+                propName = propName,
+                accessorWord = accessorWord,
+                accessorLine = accessorLine,
+                suppressed = suppressed,
+                immutableEligible = immutableEligible
             )
             if (scoreComplexity)
                 recordReport(scope, "$propName.$accessorWord", accessorLine, increments)
@@ -2585,14 +2930,86 @@ internal class KotlinComplexityParser(
     }
 
     /**
+     * Scores an expression-body property accessor while checking `immutable-val-getter` if eligible.
+     *
+     * @param propName Owning property identifier.
+     * @param accessorWord Accessor keyword (`get` or `set`).
+     * @param accessorLine One-based line number of the accessor.
+     * @param suppressed True when `@Suppress` applies to the property or accessor.
+     * @param immutableEligible True when the property is a non-open, non-override `val` without initializer.
+     * @return Complexity increments recorded in the getter expression.
+     */
+    private fun scoreAndInspectExpressionGetter(
+        propName: String,
+        accessorWord: String,
+        accessorLine: Int,
+        suppressed: Boolean,
+        immutableEligible: Boolean
+    ): List<Increment> {
+        val container = resolveImmutableGetterTarget(accessorWord, suppressed, immutableEligible)
+        if (container == null)
+            return scoreFunctionBody(
+                functionName = null,
+                isBlock = false,
+                stopAtAccessor = true,
+                suppressed = suppressed
+            )
+        immutableGetterInspector.reset(container, tokens)
+        tokens.extraTokenObserver = immutableGetterInspector
+        val increments = try {
+            scoreFunctionBody(
+                functionName = null,
+                isBlock = false,
+                stopAtAccessor = true,
+                suppressed = suppressed
+            )
+        } finally {
+            tokens.extraTokenObserver = null
+        }
+        if (immutableGetterInspector.finish(tokens)) {
+            collector.addStyle(
+                "immutable-val-getter",
+                accessorLine,
+                "Property getter '$propName.get()' depends only on immutable properties; " +
+                    "initialize '$propName' directly as a 'val' instead."
+            )
+            container.immutableValNames.add(propName)
+        }
+        return increments
+    }
+
+    /**
+     * Returns the enclosing [ContainerValState] when `immutable-val-getter` applies to this accessor.
+     *
+     * @param accessorWord Accessor keyword (`get` or `set`).
+     * @param suppressed True when `@Suppress` applies to the property or accessor.
+     * @param immutableEligible True when the owning property is eligible for direct initialization.
+     * @return Enclosing container state, or null when the check is not applicable.
+     */
+    private fun resolveImmutableGetterTarget(
+        accessorWord: String,
+        suppressed: Boolean,
+        immutableEligible: Boolean
+    ): ContainerValState? {
+        if (accessorWord != "get" || !styleOptions.enabled || !styleOptions.immutableValGetter)
+            return null
+        if (suppressed || !immutableEligible || containerStack.isEmpty())
+            return null
+        val container = containerStack[containerStack.lastIndex]
+        if (container.isInterface || container.isSerializable)
+            return null
+        return container
+    }
+
+    /**
      * Parses a secondary `constructor` delegation header and body block.
      *
      * @param scope Enclosing class scope.
      * @param suppressed True when `@Suppress` applies to the constructor.
-     * @see [stepConstructorDeclaration]
      */
     private fun parseSecondaryConstructor(scope: List<String>, suppressed: Boolean) {
         val ctorLine = tokens.line
+        val ctorIndent = tokens.lineIndent
         tokens.advance()
         if (tokens.kind == TokenKind.LPAREN)
             skipBalanced(TokenKind.LPAREN, TokenKind.RPAREN)
@@ -2610,7 +3027,12 @@ internal class KotlinComplexityParser(
         }
 
         if (tokens.kind == TokenKind.LBRACE) {
-            val increments = scoreFunctionBody(functionName = null, isBlock = true, suppressed = suppressed)
+            val increments = scoreFunctionBody(
+                functionName = null,
+                isBlock = true,
+                suppressed = suppressed,
+                baseIndent = minOf(ctorIndent, tokens.lineIndent)
+            )
             if (scoreComplexity)
                 recordReport(scope, "<init>", ctorLine, increments)
         }
@@ -2621,13 +3043,18 @@ internal class KotlinComplexityParser(
      *
      * @param scope Enclosing class scope.
      * @param suppressed True when `@Suppress` applies to the initializer.
-     * @see [stepInitDeclaration]
      */
     private fun parseClassInitializer(scope: List<String>, suppressed: Boolean) {
         val initLine = tokens.line
+        val initIndent = tokens.lineIndent
         tokens.advance()
         if (tokens.kind == TokenKind.LBRACE) {
-            val increments = scoreFunctionBody(functionName = null, isBlock = true, suppressed = suppressed)
+            val increments = scoreFunctionBody(
+                functionName = null,
+                isBlock = true,
+                suppressed = suppressed,
+                baseIndent = minOf(initIndent, tokens.lineIndent)
+            )
             if (scoreComplexity)
                 recordReport(scope, "init", initLine, increments)
         }
@@ -2635,8 +3062,6 @@ internal class KotlinComplexityParser(
 
     /**
      * Skips a `typealias` declaration and its aliased type reference.
-     *
-     * @see [skipTypeReference]
      */
     private fun skipTypeAlias() {
         tokens.advance()
@@ -2652,7 +3077,6 @@ internal class KotlinComplexityParser(
      * Consumes an annotation on an enum entry or constructor parameter and reports `@Suppress`.
      *
      * @return True when the skipped annotation was `@Suppress`.
-     * @see [skipAnnotation]
      */
     private fun skipAnnotationAndCaptureSuppress(): Boolean {
         tokens.advance()
@@ -2673,7 +3097,6 @@ internal class KotlinComplexityParser(
      *
      * @param state Optional declaration state updated with test, MockK, or suppress flags.
      * @param isTopLevel True at file top level so pre-import annotation identifiers are tracked.
-     * @see [applyAnnotationState]
      */
     private fun skipAnnotation(state: DeclarationState? = null, isTopLevel: Boolean = false) {
         tokens.advance()
@@ -2694,7 +3117,6 @@ internal class KotlinComplexityParser(
      *
      * @param annotationName Simple name of the parsed annotation.
      * @param state Target declaration state, or null when skipping nested annotations.
-     * @see [skipAnnotation]
      */
     private fun applyAnnotationState(annotationName: String, state: DeclarationState?) {
         if (state == null)
@@ -2711,6 +3133,8 @@ internal class KotlinComplexityParser(
             state.isNestedTestAnnotated = true
         if (annotationName == "DisplayName")
             state.hasDisplayName = true
+        if (annotationName == "Serializable")
+            state.hasSerializableAnnotation = true
         if (annotationName in MOCKK_PROPERTY_ANNOTATIONS)
             state.hasMockKPropertyAnnotation = true
     }
@@ -2720,7 +3144,6 @@ internal class KotlinComplexityParser(
      *
      * @param isTopLevel True at file top level to record identifiers before `import` headers.
      * @return Simple annotation name, or null for bracketed `@use:[...]` lists.
-     * @see [skipAnnotation]
      */
     private fun readAnnotationName(isTopLevel: Boolean): String? {
         var name = consumeAnnotationSegment(isTopLevel)
@@ -2742,7 +3165,6 @@ internal class KotlinComplexityParser(
      *
      * @param isTopLevel True at file top level.
      * @return Identifier text, or empty string if the current token is not an identifier.
-     * @see [readAnnotationName]
      */
     private fun consumeAnnotationSegment(isTopLevel: Boolean): String {
         if (tokens.kind != TokenKind.IDENTIFIER)
@@ -2760,7 +3182,6 @@ internal class KotlinComplexityParser(
      * @param annotationName Simple annotation name.
      * @param state Optional pending declaration state.
      * @param isTopLevel True at file top level.
-     * @see [scanAnnotationArgumentTokens]
      */
     private fun skipAnnotationArguments(
         annotationName: String,
@@ -2786,7 +3207,6 @@ internal class KotlinComplexityParser(
      * @param state Optional pending declaration state.
      * @param trackPreImport True when identifiers should be saved for deferred import usage.
      * @param trackExtendWith True when checking `@ExtendWith(...)` for `MockKExtension`.
-     * @see [handleAnnotationArgumentIdentifier]
      */
     private fun scanAnnotationArgumentTokens(
         state: DeclarationState?,
@@ -2813,7 +3233,6 @@ internal class KotlinComplexityParser(
      * @param state Optional pending declaration state.
      * @param trackPreImport True when recording pre-import identifiers.
      * @param trackExtendWith True when checking for `MockKExtension`.
-     * @see [scanAnnotationArgumentTokens]
      */
     private fun handleAnnotationArgumentIdentifier(
         state: DeclarationState?,
@@ -2831,7 +3250,6 @@ internal class KotlinComplexityParser(
      *
      * @param open Opening delimiter [TokenKind].
      * @param close Matching closing delimiter [TokenKind].
-     * @see [recordBalancedIdentifierIfCallable]
      */
     private fun skipBalanced(open: TokenKind, close: TokenKind) {
         if (tokens.kind != open)
@@ -2870,7 +3288,6 @@ internal class KotlinComplexityParser(
      * Advances past an identifier in a skipped group and records it if used as a callable site.
      *
      * @param prevKind Token kind immediately preceding the identifier.
-     * @see [isBalancedCallableSite]
      */
     private fun recordBalancedIdentifierIfCallable(prevKind: TokenKind?) {
         val copied = tokens.copyCurrentText(balancedScratch)
@@ -2891,7 +3308,6 @@ internal class KotlinComplexityParser(
      * @param prevKind Token kind before the identifier.
      * @param nextKind Token kind after the identifier.
      * @return True for `::name`, `name(...)`, `name<...>`, or `name { ... }`.
-     * @see [recordBalancedIdentifierIfCallable]
      */
     private fun isBalancedCallableSite(prevKind: TokenKind?, nextKind: TokenKind): Boolean =
         prevKind == TokenKind.DOUBLE_COLON ||
@@ -2901,8 +3317,6 @@ internal class KotlinComplexityParser(
 
     /**
      * Skips balanced `<...>` generic type parameter or argument lists.
-     *
-     * @see [skipContainerHeader]
      */
     private fun skipAngleBrackets() {
         if (tokens.kind != TokenKind.LT)
@@ -2927,18 +3341,19 @@ internal class KotlinComplexityParser(
      * @param isBlock True when scoring a `{ ... }` block rather than an expression body.
      * @param stopAtAccessor True when scoring a property accessor expression body.
      * @param suppressed True when `@Suppress` applies to the enclosing declaration.
+     * @param baseIndent Leading indentation of the declaration header.
      * @return Collected Sonar S3776 complexity [Increment] entries.
-     * @see [BodyComplexityScorer]
      */
     private fun scoreFunctionBody(
         functionName: String?,
         isBlock: Boolean,
         stopAtAccessor: Boolean = false,
-        suppressed: Boolean = false
+        suppressed: Boolean = false,
+        baseIndent: Int = tokens.lineIndent
     ): List<Increment> {
         val scorer = createScorer(functionName, suppressed)
         if (isBlock)
-            scorer.scoreBlock(nesting = 0)
+            scorer.scoreBlock(nesting = 0, baseIndent = baseIndent)
         else
             scorer.scoreExpression(
                 nesting = 0,
@@ -2954,7 +3369,6 @@ internal class KotlinComplexityParser(
      * @param functionName Enclosing function simple identifier, or null.
      * @param suppressed True when `@Suppress` applies to the enclosing declaration.
      * @return Configured [BodyComplexityScorer] instance.
-     * @see [BodyComplexityScorer]
      */
     private fun createScorer(functionName: String?, suppressed: Boolean): BodyComplexityScorer =
         BodyComplexityScorer(
@@ -2974,7 +3388,6 @@ internal class KotlinComplexityParser(
      * Returns whether direct `mockk()` calls should be flagged inside expressions in this file.
      *
      * @return True in test execution files that are not `*Builder.kt` helpers.
-     * @see [ConventionOptions]
      */
     private fun isDirectMockKCheckEnabled(): Boolean =
         conventionOptions.enabled &&
@@ -2989,7 +3402,6 @@ internal class KotlinComplexityParser(
      * @param name Function or accessor simple name.
      * @param line One-based declaration line number.
      * @param increments Complexity increments recorded in the body.
-     * @see [recordQualifiedReport]
      */
     private fun recordReport(
         scope: List<String>,
@@ -3006,7 +3418,6 @@ internal class KotlinComplexityParser(
      * @param qualifiedName Fully qualified container-and-member name.
      * @param line One-based declaration line number.
      * @param increments Complexity increments recorded in the body.
-     * @see [FunctionReport]
      */
     private fun recordQualifiedReport(
         qualifiedName: String,
@@ -3030,7 +3441,6 @@ internal class KotlinComplexityParser(
      * @param scope Enclosing container names.
      * @param name Member simple name.
      * @return Qualified name string.
-     * @see [KotlinComplexityParser]
      */
     private fun qualify(scope: List<String>, name: String): String =
         when (scope.size) {

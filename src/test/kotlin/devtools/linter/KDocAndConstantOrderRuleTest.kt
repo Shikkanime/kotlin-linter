@@ -29,7 +29,6 @@ class KDocAndConstantOrderRuleTest {
                  *
                  * @param value Input value.
                  * @return Transformed value.
-                 * @see [Service]
                  */
                 fun run(value: Int): Int
             }
@@ -44,7 +43,6 @@ class KDocAndConstantOrderRuleTest {
                  * @param a First operand.
                  * @param b Second operand.
                  * @return Sum of operands.
-                 * @see [Contract]
                  */
                 private fun documented(a: Int, b: Int = 1): Int =
                     a + b
@@ -53,7 +51,7 @@ class KDocAndConstantOrderRuleTest {
                     x
 
                 /**
-                 * Partial documentation missing one param and see tag.
+                 * Partial documentation missing one param.
                  *
                  * @param a First value.
                  * @return Computed result.
@@ -80,12 +78,12 @@ class KDocAndConstantOrderRuleTest {
         assertEquals(2, summary.kdocViolations.size)
         val byName = summary.kdocViolations.associate { it.name to it.missing }
         assertEquals(listOf("missing KDoc"), byName["Service.missingAll"])
-        assertEquals(listOf("missing @param b", "missing @see"), byName["Service.partial"])
+        assertEquals(listOf("missing @param b"), byName["Service.partial"])
     }
 
     @Test
-    @DisplayName("exempts Unit and main from @return while requiring markdown links on @see")
-    fun `exempts Unit and main from return tag while requiring markdown links on see`() {
+    @DisplayName("exempts Unit and main from @return while forbidding @see tags everywhere")
+    fun `exempts Unit and main from return tag while forbidding see tags everywhere`() {
         val dir = workspaceDir.resolve("kdoc-unit-see")
             .createDirectories()
         dir.resolve("Sample.kt")
@@ -94,9 +92,22 @@ class KDocAndConstantOrderRuleTest {
             package demo
 
             /**
-             * Application entrypoint.
+             * Sample class carrying a forbidden see tag.
              *
              * @see [notifyUser]
+             */
+            class Holder {
+                /**
+                 * Override carrying a forbidden see tag.
+                 *
+                 * @see [notifyUser]
+                 */
+                override fun toString(): String =
+                    "Holder"
+            }
+
+            /**
+             * Application entrypoint.
              */
             fun main() {
                 notifyUser("ok")
@@ -106,7 +117,6 @@ class KDocAndConstantOrderRuleTest {
              * Sends a notification without needing an explicit return tag.
              *
              * @param message Message to emit.
-             * @see [main]
              */
             fun notifyUser(message: String) {
                 println(message)
@@ -114,28 +124,24 @@ class KDocAndConstantOrderRuleTest {
 
             /**
              * Explicit Unit return also needs no return tag.
-             *
-             * @see [main]
              */
             fun explicitUnit(): Unit =
                 println("ok")
 
             /**
              * Nullable Unit return is not Unit and still requires a return tag.
-             *
-             * @see [main]
              */
             fun nullableUnit(): Unit? =
                 null
 
             /**
-             * Bare see target without brackets must be rejected.
+             * Function carrying forbidden see tag must be flagged.
              *
              * @param x Input number.
              * @return Doubled number.
-             * @see main
+             * @see [main]
              */
-            fun bareSee(x: Int): Int =
+            fun hasForbiddenSee(x: Int): Int =
                 x * 2
             """.trimIndent()
         )
@@ -147,9 +153,24 @@ class KDocAndConstantOrderRuleTest {
                 .copy(kdocEnabled = true)
         )
         val defaultMap = defaultSummary.kdocViolations.associate { it.name to it.missing }
-        assertEquals(2, defaultSummary.kdocViolations.size)
+        assertEquals(4, defaultSummary.kdocViolations.size)
+        assertEquals(listOf("forbidden @see tag"), defaultMap["Holder"])
+        assertEquals(listOf("forbidden @see tag"), defaultMap["Holder.toString"])
         assertEquals(listOf("missing @return"), defaultMap["nullableUnit"])
-        assertEquals(listOf("@see must use markdown link [Target]"), defaultMap["bareSee"])
+        assertEquals(listOf("forbidden @see tag"), defaultMap["hasForbiddenSee"])
+
+        val allowSeeSummary = KotlinLinterEngine.lintPaths(
+            roots = listOf(dir),
+            baseDirectory = dir,
+            request = LintRequest.none()
+                .copy(
+                    kdocEnabled = true,
+                    kdocForbidSee = false
+                )
+        )
+        val allowSeeMap = allowSeeSummary.kdocViolations.associate { it.name to it.missing }
+        assertEquals(1, allowSeeSummary.kdocViolations.size)
+        assertEquals(listOf("missing @return"), allowSeeMap["nullableUnit"])
 
         val strictSummary = KotlinLinterEngine.lintPaths(
             roots = listOf(dir),
@@ -199,7 +220,6 @@ class KDocAndConstantOrderRuleTest {
                  * Computes a derived score.
                  *
                  * @return Computed score.
-                 * @see [User]
                  */
                 fun compute(): Int {
                     /**

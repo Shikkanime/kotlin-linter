@@ -35,7 +35,6 @@ internal class BodyComplexityScorer(
          *
          * @param line Opening line number of `{`.
          * @param keyword Control-flow keyword (`if` or `else`).
-         * @see [emitViolations]
          */
         fun addCandidate(line: Int, keyword: String) {
             if (firstLine < 0) {
@@ -53,7 +52,6 @@ internal class BodyComplexityScorer(
          * Emits `if-else-braces` violations when no branch in the chain required braces.
          *
          * @param collector Optional violation sink for the current file.
-         * @see [BodyComplexityScorer]
          */
         fun emitViolations(collector: LintViolationCollector?) {
             if (justifiesBraces || firstLine < 0 || collector == null)
@@ -86,12 +84,14 @@ internal class BodyComplexityScorer(
         var pendingGenericCall: Boolean = false,
         var pendingGenericCallBrokeLine: Boolean = false,
         var pendingGenericCallDotLine: Int = -1,
+        var pendingGenericIsFilter: Boolean = false,
+        var pendingGenericCallLine: Int = -1,
+        var lastCallWasFilter: Boolean = false,
+        var pendingTrailingFilter: Boolean = false,
         var typeArgDepth: Int = 0
     ) {
         /**
          * Clears chained-call tracking fields when starting a non-qualified or operator boundary.
-         *
-         * @see [BodyComplexityScorer]
          */
         fun resetChain() {
             chainHasCall = false
@@ -100,6 +100,10 @@ internal class BodyComplexityScorer(
             pendingGenericCall = false
             pendingGenericCallBrokeLine = false
             pendingGenericCallDotLine = -1
+            pendingGenericIsFilter = false
+            pendingGenericCallLine = -1
+            lastCallWasFilter = false
+            pendingTrailingFilter = false
             typeArgDepth = 0
             lastCalleeWasZeroArg = false
         }
@@ -109,26 +113,86 @@ internal class BodyComplexityScorer(
     private var collectingConditionOps: Boolean = false
     private var conditionOpCount: Int = 0
     private var lastChainedCallViolationLine: Int = -1
+    private var lastCompletedIfLine: Int = -1
+    private var lastCompletedIfOperands: Int = 0
+    private var lastCompletedIfReturnKey: String? = null
 
     val increments: List<Increment>
         get() =
             collected ?: emptyList()
 
     /**
-     * Scores a `{ ... }` block at [nesting] depth.
+     * Scores a `{ ... }` block at [nesting] depth starting under [baseIndent].
      *
      * @param nesting Current enclosing nesting level.
-     * @see [KotlinComplexityParser]
+     * @param baseIndent Leading space indent of the block opening header.
      */
-    fun scoreBlock(nesting: Int) {
+    fun scoreBlock(nesting: Int, baseIndent: Int = tokens.lineIndent) {
         if (tokens.kind != TokenKind.LBRACE)
             return
+        scoreDelimitedBlock(
+            nesting = nesting,
+            openLine = tokens.line,
+            baseIndent = baseIndent,
+            lambdaTracker = null,
+            isLambda = false
+        )
+    }
+
+    /**
+     * Shared loop scoring statements inside a `{ ... }` block or lambda while checking indentation
+     * and consecutive mergeable `if (...) return` guards.
+     *
+     * @param nesting Current enclosing nesting level.
+     * @param openLine One-based line number where `{` opened.
+     * @param baseIndent Expected base indent for alignment checks.
+     * @param lambdaTracker Optional active lambda tracker to notify on `}`.
+     * @param isLambda True when inside a lambda block rather than a statement block.
+     */
+    private fun scoreDelimitedBlock(
+        nesting: Int,
+        openLine: Int,
+        baseIndent: Int,
+        lambdaTracker: LambdaMethodReferenceTracker?,
+        isLambda: Boolean
+    ) {
         val prevCollecting = collectingConditionOps
         collectingConditionOps = false
+        var reportedInnerIndent = false
+        var prevGuardKey: String? = null
+        var prevGuardOps = 0
         try {
             tokens.advance()
-            while (tokens.kind != TokenKind.EOF && tokens.kind != TokenKind.RBRACE)
+            while (tokens.kind != TokenKind.EOF && tokens.kind != TokenKind.RBRACE) {
+                if (tokens.kind == TokenKind.SEMICOLON) {
+                    tokens.advance()
+                    continue
+                }
+                if (isIndentationActive())
+                    reportedInnerIndent = collector?.checkBlockChildIndent(
+                        tokens = tokens,
+                        openLine = openLine,
+                        baseIndent = baseIndent,
+                        alreadyReported = reportedInnerIndent
+                    ) ?: reportedInnerIndent
+                val isPlainIf = tokens.kind == TokenKind.KW_IF
+                lastCompletedIfReturnKey = null
                 stepBlockStatement(nesting)
+                val updatedOps = updateConsecutiveGuardState(isPlainIf, prevGuardKey, prevGuardOps)
+                if (updatedOps < 0) {
+                    prevGuardKey = null
+                    prevGuardOps = 0
+                } else if (updatedOps == 0) {
+                    prevGuardKey = lastCompletedIfReturnKey
+                    prevGuardOps = lastCompletedIfOperands
+                } else {
+                    prevGuardOps = updatedOps
+                }
+            }
+            if (isLambda)
+                lambdaTracker?.exitLambda(tokens, collector)
+            if (isIndentationActive())
+                collector?.checkClosingBraceIndent(tokens, openLine, baseIndent)
             if (tokens.kind == TokenKind.RBRACE)
                 tokens.advance()
         } finally {
@@ -137,10 +201,52 @@ internal class BodyComplexityScorer(
     }
 
     /**
+     * Evaluates consecutive mergeable `if (...) return` guards after stepping a block statement.
+     *
+     * @param isPlainIf True when the just-parsed statement began with `if`.
+     * @param prevGuardKey Canonical return key of the preceding guard `if`, or null.
+     * @param prevGuardOps Cumulative condition operand count of preceding merged guard(s).
+     * @return `-1` to reset tracking, `0` to start tracking [lastCompletedIfReturnKey], or positive updated ops.
+     */
+    private fun updateConsecutiveGuardState(
+        isPlainIf: Boolean,
+        prevGuardKey: String?,
+        prevGuardOps: Int
+    ): Int {
+        val currentKey = lastCompletedIfReturnKey
+        if (!isPlainIf || currentKey == null)
+            return -1
+        val currentOps = lastCompletedIfOperands
+        if (currentKey == prevGuardKey && isMergeableGuardAllowed(prevGuardOps, currentOps)) {
+            collector?.addStyle(
+                "mergeable-if-return",
+                lastCompletedIfLine,
+                "Consecutive 'if' statements with identical return can be merged " +
+                    "into a single condition."
+            )
+            return prevGuardOps + currentOps
+        }
+        return 0
+    }
+
+    /**
+     * Returns whether merging two consecutive guard conditions stays within [StyleOptions.maxConditionOperands].
+     *
+     * @param prevOps Operand count accumulated in preceding guard(s).
+     * @param currentOps Operand count in the current guard condition.
+     * @return True when `mergeable-if-return` should be emitted.
+     */
+    private fun isMergeableGuardAllowed(prevOps: Int, currentOps: Int): Boolean {
+        if (!styleOptions.enabled || !styleOptions.mergeableIfReturn || suppressed)
+            return false
+        val maxOps = styleOptions.maxConditionOperands
+        return maxOps <= 0 || prevOps + currentOps <= maxOps
+    }
+
+    /**
      * Skips a single property initializer expression without recording complexity increments.
      *
      * @param stopAtAccessor When true, stops before a newline-starting `get` / `set` accessor.
-     * @see [KotlinComplexityParser]
      */
     fun skipSingleExpression(stopAtAccessor: Boolean) {
         scoreExpression(nesting = 0, allowComma = false, stopAtAccessor = stopAtAccessor)
@@ -153,7 +259,6 @@ internal class BodyComplexityScorer(
      * @param nesting Current nesting depth.
      * @param allowComma Whether commas are consumed as part of the expression.
      * @param stopAtAccessor Whether to stop at a newline-starting `get`/`set` accessor.
-     * @see [Increment]
      */
     fun scoreExpression(
         nesting: Int,
@@ -172,7 +277,6 @@ internal class BodyComplexityScorer(
      * Steps one statement or semicolon inside an open `{ ... }` block at [nesting].
      *
      * @param nesting Current enclosing nesting depth.
-     * @see [scoreBlock]
      */
     private fun stepBlockStatement(nesting: Int) {
         val before = tokens.tokenIndex
@@ -188,7 +292,6 @@ internal class BodyComplexityScorer(
      * Scores one Kotlin statement inside a block at [nesting].
      *
      * @param nesting Current enclosing nesting depth.
-     * @see [scoreBlock]
      */
     private fun scoreStatement(nesting: Int) {
         when (tokens.kind) {
@@ -209,7 +312,6 @@ internal class BodyComplexityScorer(
      * Parses a local `val`/`var` declaration at [nesting], validating forbidden property KDoc.
      *
      * @param nesting Current enclosing nesting depth.
-     * @see [stepLocalPropertyToken]
      */
     private fun scoreLocalProperty(nesting: Int) {
         checkLocalPropertyKDoc()
@@ -222,8 +324,6 @@ internal class BodyComplexityScorer(
 
     /**
      * Emits a forbidden-KDoc violation when a KDoc block is attached to the current local variable.
-     *
-     * @see [KDocBuffer]
      */
     private fun checkLocalPropertyKDoc() {
         if (!forbidLocalPropertyKDoc || suppressed)
@@ -246,7 +346,6 @@ internal class BodyComplexityScorer(
      *
      * @param nesting Current enclosing nesting depth.
      * @return True when the local property declaration has finished.
-     * @see [scoreLocalProperty]
      */
     private fun stepLocalPropertyToken(nesting: Int): Boolean {
         when (tokens.kind) {
@@ -271,9 +370,9 @@ internal class BodyComplexityScorer(
      * Scores a local class or interface body inside a function at [nesting].
      *
      * @param nesting Current enclosing nesting depth.
-     * @see [scoreStatement]
      */
     private fun scoreLocalClass(nesting: Int) {
+        val headerIndent = tokens.lineIndent
         val savedName = functionName
         functionName = null
         try {
@@ -283,7 +382,7 @@ internal class BodyComplexityScorer(
                 tokens.advance()
             }
             if (tokens.kind == TokenKind.LBRACE)
-                scoreBlock(nesting + 1)
+                scoreBlock(nesting + 1, minOf(headerIndent, tokens.lineIndent))
         } finally {
             functionName = savedName
         }
@@ -296,7 +395,6 @@ internal class BodyComplexityScorer(
      * @param isElseIf True when this `if` directly follows `else`.
      * @param chainState Shared brace-justification state across an `if`/`else` chain.
      * @return Updated [IfChainState] if any branch used braces, or null.
-     * @see [scoreElseClause]
      */
     private fun scoreIf(
         nesting: Int,
@@ -304,27 +402,32 @@ internal class BodyComplexityScorer(
         chainState: IfChainState? = null
     ): IfChainState? {
         val ifLine = tokens.line
+        val ifHeaderIndent = tokens.lineIndent
         if (isElseIf)
             addIncrement(ifLine, "else if", nesting = 0)
         else
             addIncrement(ifLine, "if", nesting = nesting)
 
         tokens.advance()
-        if (tokens.kind == TokenKind.LPAREN)
+        val condOperands = if (tokens.kind == TokenKind.LPAREN)
             scoreConditionParenGroup(nesting, tokens.line)
+        else
+            0
 
         val condEndLine = tokens.previousLine
         val thenStartLine = tokens.line
         val thenIsBlock = tokens.kind == TokenKind.LBRACE
+        val thenBaseIndent = minOf(ifHeaderIndent, tokens.lineIndent)
         val reportedOnIfLine = checkThenBranchStart(ifLine, condEndLine, thenStartLine, thenIsBlock)
 
         var activeChain = chainState
         if (thenIsBlock && isIfElseBracesActive())
             activeChain = activeChain ?: IfChainState()
-        scoreIfBranch(nesting + 1, "if", activeChain)
+        val branchReturnKey = scoreIfBranch(nesting + 1, "if", activeChain, thenBaseIndent)
         checkSingleLineBlock(thenIsBlock, thenStartLine, tokens.previousLine, "if")
 
-        if (tokens.kind == TokenKind.KW_ELSE)
+        val hasElse = tokens.kind == TokenKind.KW_ELSE
+        if (hasElse)
             activeChain = scoreElseClause(
                 nesting = nesting,
                 ifLine = ifLine,
@@ -336,7 +439,34 @@ internal class BodyComplexityScorer(
 
         if (!isElseIf)
             activeChain?.emitViolations(collector)
+        recordCompletedGuardIfEligible(isElseIf, hasElse, condOperands, branchReturnKey, ifLine)
         return activeChain
+    }
+
+    /**
+     * Records completed simple `if (...) return` guard metadata for consecutive-guard checks.
+     *
+     * @param isElseIf True when this `if` directly follows `else`.
+     * @param hasElse True when an `else` clause followed the `if` branch.
+     * @param condOperands Operand count of the `if` condition.
+     * @param branchReturnKey Canonical return key of the `if` branch, or null.
+     * @param ifLine One-based line number of the `if` keyword.
+     */
+    private fun recordCompletedGuardIfEligible(
+        isElseIf: Boolean,
+        hasElse: Boolean,
+        condOperands: Int,
+        branchReturnKey: String?,
+        ifLine: Int
+    ) {
+        val eligible = !isElseIf && !hasElse && condOperands > 0
+        if (eligible && branchReturnKey != null) {
+            lastCompletedIfLine = ifLine
+            lastCompletedIfOperands = condOperands
+            lastCompletedIfReturnKey = branchReturnKey
+        } else {
+            lastCompletedIfReturnKey = null
+        }
     }
 
     /**
@@ -347,7 +477,6 @@ internal class BodyComplexityScorer(
      * @param thenStartLine Starting line number of the `if` branch.
      * @param thenIsBlock True when the `if` branch opens with `{`.
      * @return True if a violation was emitted on [ifLine].
-     * @see [scoreIf]
      */
     private fun checkThenBranchStart(
         ifLine: Int,
@@ -374,7 +503,6 @@ internal class BodyComplexityScorer(
      * @param reportedOnIfLine True when a violation was already reported on [ifLine].
      * @param chainState Shared brace-justification state across the `if`/`else` chain.
      * @return Updated [IfChainState] if any branch used braces, or null.
-     * @see [scoreIf]
      */
     private fun scoreElseClause(
         nesting: Int,
@@ -385,6 +513,7 @@ internal class BodyComplexityScorer(
         chainState: IfChainState?
     ): IfChainState? {
         val elseLine = tokens.line
+        val elseHeaderIndent = tokens.lineIndent
         val duplicate = reportedOnIfLine && elseLine == ifLine
         var reportedOnElseLine = false
         if (isIfElseLayoutActive() && !thenIsBlock && elseLine == thenEndLine) {
@@ -405,6 +534,7 @@ internal class BodyComplexityScorer(
         addIncrement(elseLine, "else", nesting = 0)
         val elseStartLine = tokens.line
         val elseIsBlock = tokens.kind == TokenKind.LBRACE
+        val elseBaseIndent = minOf(elseHeaderIndent, tokens.lineIndent)
         if (shouldReportElseBranchLayout(elseIsBlock, elseStartLine, elseLine, duplicate, reportedOnElseLine)) {
             collector?.addStyle(
                 "if-else-layout",
@@ -416,29 +546,75 @@ internal class BodyComplexityScorer(
         var activeChain = chainState
         if (elseIsBlock && isIfElseBracesActive())
             activeChain = activeChain ?: IfChainState()
-        scoreIfBranch(nesting + 1, "else", activeChain)
+        scoreIfBranch(nesting + 1, "else", activeChain, elseBaseIndent)
         checkSingleLineBlock(elseIsBlock, elseStartLine, tokens.previousLine, "else")
         return activeChain
     }
 
     /**
-     * Scores an `if`/`else` branch while checking whether a `{ ... }` block has unnecessary braces.
+     * Scores an `if`/`else` branch while enforcing braces, indentation, and simple-return extraction.
      *
      * @param nesting Nesting depth inside the branch.
      * @param keyword Branch keyword (`if` or `else`).
      * @param chainState Optional chain state for `if-else-braces`, or null when disabled.
-     * @see [inspectBraceBranch]
+     * @param baseIndent Expected opening indentation if this branch opens `{ ... }`.
+     * @return Canonical return key (`__unit__`, `null`, `true`, `false`) for single-return branches.
      */
-    private fun scoreIfBranch(nesting: Int, keyword: String, chainState: IfChainState?) {
-        if (tokens.kind != TokenKind.LBRACE) {
-            scoreBranch(nesting)
-            return
+    private fun scoreIfBranch(
+        nesting: Int,
+        keyword: String,
+        chainState: IfChainState?,
+        baseIndent: Int
+    ): String? {
+        if (tokens.kind != TokenKind.LBRACE)
+            return scoreBranch(nesting, baseIndent)
+        if (chainState == null)
+            return inspectSimpleReturnBlock(nesting, baseIndent)
+        return inspectBraceBranch(nesting, keyword, chainState, baseIndent)
+    }
+
+    /**
+     * Scores a `{ ... }` block without brace-removal tracking and extracts a single simple `return` key.
+     *
+     * @param nesting Nesting depth inside the block.
+     * @param baseIndent Opening header indentation for alignment checks.
+     * @return Canonical return key if the block has a single simple `return`, or null.
+     */
+    private fun inspectSimpleReturnBlock(nesting: Int, baseIndent: Int): String? {
+        val openLine = tokens.line
+        val prevCollecting = collectingConditionOps
+        collectingConditionOps = false
+        var statementCount = 0
+        var returnKey: String? = null
+        var reportedInnerIndent = false
+        try {
+            tokens.advance()
+            while (tokens.kind != TokenKind.EOF && tokens.kind != TokenKind.RBRACE) {
+                if (tokens.kind == TokenKind.SEMICOLON) {
+                    tokens.advance()
+                    continue
+                }
+                if (isIndentationActive())
+                    reportedInnerIndent = collector?.checkBlockChildIndent(
+                        tokens = tokens,
+                        openLine = openLine,
+                        baseIndent = baseIndent,
+                        alreadyReported = reportedInnerIndent
+                    ) ?: reportedInnerIndent
+                statementCount++
+                returnKey = stepBlockReturnStatement(nesting, statementCount)
+            }
+            if (isIndentationActive())
+                collector?.checkClosingBraceIndent(tokens, openLine, baseIndent)
+            if (tokens.kind == TokenKind.RBRACE)
+                tokens.advance()
+        } finally {
+            collectingConditionOps = prevCollecting
         }
-        if (chainState == null) {
-            scoreBlock(nesting)
-            return
-        }
-        inspectBraceBranch(nesting, keyword, chainState)
+        return if (statementCount == 1)
+            returnKey
+        else
+            null
     }
 
     /**
@@ -447,9 +623,15 @@ internal class BodyComplexityScorer(
      * @param nesting Nesting depth inside the block.
      * @param keyword Branch keyword (`if` or `else`).
      * @param chainState Shared brace-justification state for the `if`/`else` chain.
-     * @see [scoreIfBranch]
+     * @param baseIndent Opening header indentation for alignment checks.
+     * @return Canonical return key if the block holds a single simple `return`, or null.
      */
-    private fun inspectBraceBranch(nesting: Int, keyword: String, chainState: IfChainState) {
+    private fun inspectBraceBranch(
+        nesting: Int,
+        keyword: String,
+        chainState: IfChainState,
+        baseIndent: Int
+    ): String? {
         val openLine = tokens.line
         val prevCollecting = collectingConditionOps
         collectingConditionOps = false
@@ -457,6 +639,8 @@ internal class BodyComplexityScorer(
         var firstStmtStartLine = -1
         var firstStmtEndLine = -1
         var firstStmtRequiresBraces = false
+        var returnKey: String? = null
+        var reportedInnerIndent = false
         try {
             tokens.advance()
             while (tokens.kind != TokenKind.EOF && tokens.kind != TokenKind.RBRACE) {
@@ -464,22 +648,31 @@ internal class BodyComplexityScorer(
                     tokens.advance()
                     continue
                 }
+                if (isIndentationActive())
+                    reportedInnerIndent = collector?.checkBlockChildIndent(
+                        tokens = tokens,
+                        openLine = openLine,
+                        baseIndent = baseIndent,
+                        alreadyReported = reportedInnerIndent
+                    ) ?: reportedInnerIndent
                 if (statementCount == 0) {
                     firstStmtStartLine = tokens.line
                     firstStmtRequiresBraces = isBraceRequiredStatementStart(tokens.kind)
                 }
                 statementCount++
-                stepBraceBranchStatement(nesting)
+                returnKey = stepBlockReturnStatement(nesting, statementCount)
                 if (statementCount == 1)
                     firstStmtEndLine = tokens.previousLine
             }
+            if (isIndentationActive())
+                collector?.checkClosingBraceIndent(tokens, openLine, baseIndent)
             val closeLine = if (tokens.kind == TokenKind.RBRACE) {
                 val line = tokens.line
                 tokens.advance()
                 line
             } else {
                 chainState.justifiesBraces = true
-                return
+                return null
             }
             recordBraceOutcome(
                 chainState = chainState,
@@ -494,13 +687,30 @@ internal class BodyComplexityScorer(
         } finally {
             collectingConditionOps = prevCollecting
         }
+        return if (statementCount == 1)
+            returnKey
+        else
+            null
+    }
+
+    /**
+     * Steps one statement inside a branch block and extracts its return key when [statementCount] is 1.
+     *
+     * @param nesting Nesting depth inside the block.
+     * @param statementCount One-based count of statements processed so far in the block.
+     * @return Canonical return key for statement 1 if it is a simple `return`, or null.
+     */
+    private fun stepBlockReturnStatement(nesting: Int, statementCount: Int): String? {
+        if (statementCount == 1 && tokens.kind == TokenKind.KW_RETURN)
+            return scoreReturnAndExtractKey(nesting)
+        stepBraceBranchStatement(nesting)
+        return null
     }
 
     /**
      * Consumes one statement inside an inspected `{ ... }` branch while guaranteeing token progress.
      *
      * @param nesting Nesting depth inside the block.
-     * @see [inspectBraceBranch]
      */
     private fun stepBraceBranchStatement(nesting: Int) {
         val before = tokens.tokenIndex
@@ -520,7 +730,6 @@ internal class BodyComplexityScorer(
      * @param firstStmtStartLine Starting line of the first statement.
      * @param firstStmtEndLine Ending line of the first statement.
      * @param firstStmtRequiresBraces True when the statement cannot stand unbraced in `if`/`else`.
-     * @see [inspectBraceBranch]
      */
     private fun recordBraceOutcome(
         chainState: IfChainState,
@@ -552,7 +761,6 @@ internal class BodyComplexityScorer(
      *
      * @param kind First [TokenKind] of the branch statement.
      * @return True when removing `{}` would change binding or be invalid Kotlin syntax.
-     * @see [inspectBraceBranch]
      */
     private fun isBraceRequiredStatementStart(kind: TokenKind): Boolean =
         when (kind) {
@@ -574,7 +782,6 @@ internal class BodyComplexityScorer(
      * Returns whether unnecessary-braces checks on single-line `if`/`else` branches are active.
      *
      * @return True when style checks and `ifElseBraces` are enabled and not suppressed.
-     * @see [StyleOptions]
      */
     private fun isIfElseBracesActive(): Boolean =
         styleOptions.enabled && styleOptions.ifElseBraces && !suppressed
@@ -588,7 +795,6 @@ internal class BodyComplexityScorer(
      * @param duplicate True when a violation was already recorded on the paired `if` line.
      * @param reportedOnElseLine True when a violation was already recorded on [elseLine].
      * @return True when a layout violation should be reported.
-     * @see [scoreElseClause]
      */
     private fun shouldReportElseBranchLayout(
         elseIsBlock: Boolean,
@@ -611,7 +817,6 @@ internal class BodyComplexityScorer(
      * @param startLine Opening line number of the branch.
      * @param endLine Closing line number of the branch.
      * @param keyword Control-flow keyword (`if` or `else`).
-     * @see [scoreIf]
      */
     private fun checkSingleLineBlock(isBlock: Boolean, startLine: Int, endLine: Int, keyword: String) {
         if (!isIfElseLayoutActive() || !isBlock)
@@ -629,7 +834,6 @@ internal class BodyComplexityScorer(
      * Returns whether `if`/`else` layout checks are active for the current scope.
      *
      * @return True when style checks and `ifElseLayout` are enabled and not suppressed.
-     * @see [StyleOptions]
      */
     private fun isIfElseLayoutActive(): Boolean =
         styleOptions.enabled && styleOptions.ifElseLayout && !suppressed
@@ -638,23 +842,92 @@ internal class BodyComplexityScorer(
      * Scores a single control-flow branch (block or single statement) at [nesting].
      *
      * @param nesting Nesting level inside the branch.
-     * @see [scoreBlock]
+     * @param baseIndent Opening header indentation if the branch opens `{ ... }`.
+     * @return Canonical return key when the branch is a single simple `return`, or null.
      */
-    private fun scoreBranch(nesting: Int) {
-        when (tokens.kind) {
-            TokenKind.LBRACE -> scoreBlock(nesting)
-            TokenKind.SEMICOLON -> tokens.advance()
-            else -> scoreStatement(nesting)
+    private fun scoreBranch(nesting: Int, baseIndent: Int = tokens.lineIndent): String? {
+        if (tokens.kind == TokenKind.LBRACE)
+            return inspectSimpleReturnBlock(nesting, baseIndent)
+        if (tokens.kind == TokenKind.SEMICOLON) {
+            tokens.advance()
+            return null
+        }
+        if (tokens.kind == TokenKind.KW_RETURN)
+            return scoreReturnAndExtractKey(nesting)
+        scoreStatement(nesting)
+        return null
+    }
+
+    /**
+     * Scores a `return` statement and returns its canonical simple return key if eligible for merging.
+     *
+     * @param nesting Current enclosing nesting depth.
+     * @return `__unit__`, `null`, `true`, `false`, or null when complex or labeled.
+     */
+    private fun scoreReturnAndExtractKey(nesting: Int): String? {
+        tokens.advance()
+        if (tokens.kind == TokenKind.AT && !tokens.hadSpaceBefore) {
+            skipReturnLabelSuffix()
+            if (!tokens.hadNewlineBefore && !isSimpleReturnEnd(tokens.kind))
+                scoreExpression(nesting, allowComma = false)
+            return null
+        }
+        if (tokens.hadNewlineBefore || isSimpleReturnEnd(tokens.kind))
+            return "__unit__"
+        val literalKey = matchSimpleReturnLiteral()
+        if (literalKey != null) {
+            tokens.advance()
+            if (tokens.hadNewlineBefore || isSimpleReturnEnd(tokens.kind))
+                return literalKey
+        }
+        scoreExpression(nesting, allowComma = false)
+        return null
+    }
+
+    /**
+     * Skips a `@label` suffix directly attached to a `return` keyword.
+     */
+    private fun skipReturnLabelSuffix() {
+        tokens.advance()
+        if (tokens.kind == TokenKind.IDENTIFIER && !tokens.hadSpaceBefore)
+            tokens.advance()
+    }
+
+    /**
+     * Matches plain `null`, `true`, or `false` identifier literals at the current token.
+     *
+     * @return Matching literal key, or null otherwise.
+     */
+    private fun matchSimpleReturnLiteral(): String? {
+        if (tokens.kind != TokenKind.IDENTIFIER || tokens.isBacktickIdentifier)
+            return null
+        return when {
+            tokens.textEquals("null") -> "null"
+            tokens.textEquals("true") -> "true"
+            tokens.textEquals("false") -> "false"
+            else -> null
         }
     }
+
+    /**
+     * Returns whether [kind] terminates a bare or single-literal `return` without continuing it.
+     *
+     * @param kind Current [TokenKind].
+     * @return True when [kind] closes the `return` statement.
+     */
+    private fun isSimpleReturnEnd(kind: TokenKind): Boolean =
+        kind == TokenKind.EOF ||
+            kind == TokenKind.RBRACE ||
+            kind == TokenKind.SEMICOLON ||
+            kind == TokenKind.KW_ELSE
 
     /**
      * Scores a `when` expression/statement and all its entries at [nesting].
      *
      * @param nesting Current enclosing nesting depth.
-     * @see [scoreWhenEntry]
      */
     private fun scoreWhen(nesting: Int) {
+        val headerIndent = tokens.lineIndent
         addIncrement(tokens.line, "when", nesting = nesting)
         val prevCollecting = collectingConditionOps
         collectingConditionOps = false
@@ -665,9 +938,22 @@ internal class BodyComplexityScorer(
             if (tokens.kind != TokenKind.LBRACE)
                 return
 
+            val openLine = tokens.line
+            val baseIndent = minOf(headerIndent, tokens.lineIndent)
+            var reportedInnerIndent = false
             tokens.advance()
-            while (tokens.kind != TokenKind.EOF && tokens.kind != TokenKind.RBRACE)
+            while (tokens.kind != TokenKind.EOF && tokens.kind != TokenKind.RBRACE) {
+                if (isIndentationActive())
+                    reportedInnerIndent = collector?.checkBlockChildIndent(
+                        tokens = tokens,
+                        openLine = openLine,
+                        baseIndent = baseIndent,
+                        alreadyReported = reportedInnerIndent
+                    ) ?: reportedInnerIndent
                 stepWhenBody(nesting + 1)
+            }
+            if (isIndentationActive())
+                collector?.checkClosingBraceIndent(tokens, openLine, baseIndent)
             if (tokens.kind == TokenKind.RBRACE)
                 tokens.advance()
         } finally {
@@ -679,7 +965,6 @@ internal class BodyComplexityScorer(
      * Processes one entry inside a `when` body and guarantees token progress.
      *
      * @param entryNesting Nesting depth inside `when` branches.
-     * @see [scoreWhen]
      */
     private fun stepWhenBody(entryNesting: Int) {
         val before = tokens.tokenIndex
@@ -692,7 +977,6 @@ internal class BodyComplexityScorer(
      * Scores a single `when` branch header and arrow target at [entryNesting].
      *
      * @param entryNesting Nesting depth inside the `when` branch.
-     * @see [stepWhenEntry]
      */
     private fun scoreWhenEntry(entryNesting: Int) {
         while (tokens.kind != TokenKind.EOF && tokens.kind != TokenKind.RBRACE) {
@@ -709,7 +993,6 @@ internal class BodyComplexityScorer(
      *
      * @param entryNesting Nesting depth inside the `when` branch.
      * @return True once the `->` branch has finished.
-     * @see [scoreWhenEntry]
      */
     private fun stepWhenEntry(entryNesting: Int): Boolean {
         if (tokens.kind == TokenKind.ARROW) {
@@ -741,9 +1024,9 @@ internal class BodyComplexityScorer(
      *
      * @param nesting Current enclosing nesting depth.
      * @param reason Complexity increment label (`for` or `while`).
-     * @see [scoreConditionParenGroup]
      */
     private fun scoreLoopWithHeader(nesting: Int, reason: String) {
+        val headerIndent = tokens.lineIndent
         addIncrement(tokens.line, reason, nesting = nesting)
         tokens.advance()
 
@@ -754,20 +1037,20 @@ internal class BodyComplexityScorer(
                 scoreParenGroup(nesting, inheritedOp = null)
         }
 
-        scoreBranch(nesting + 1)
+        scoreBranch(nesting + 1, minOf(headerIndent, tokens.lineIndent))
     }
 
     /**
      * Scores a `do-while` loop body and trailing `while` condition at [nesting].
      *
      * @param nesting Current enclosing nesting depth.
-     * @see [scoreConditionParenGroup]
      */
     private fun scoreDoWhile(nesting: Int) {
+        val headerIndent = tokens.lineIndent
         addIncrement(tokens.line, "do-while", nesting = nesting)
         tokens.advance()
 
-        scoreBranch(nesting + 1)
+        scoreBranch(nesting + 1, headerIndent)
 
         if (tokens.kind == TokenKind.KW_WHILE) {
             tokens.advance()
@@ -781,9 +1064,9 @@ internal class BodyComplexityScorer(
      *
      * @param nesting Current enclosing nesting depth.
      * @param condLine Line number where the condition opens.
-     * @see [StyleOptions]
+     * @return Total number of boolean operands in this condition.
      */
-    private fun scoreConditionParenGroup(nesting: Int, condLine: Int) {
+    private fun scoreConditionParenGroup(nesting: Int, condLine: Int): Int {
         val prevCollecting = collectingConditionOps
         val prevCount = conditionOpCount
         collectingConditionOps = true
@@ -800,6 +1083,7 @@ internal class BodyComplexityScorer(
                         "extract it into a dedicated function."
                 )
             }
+            return totalOperands
         } finally {
             collectingConditionOps = prevCollecting
             conditionOpCount = prevCount
@@ -811,7 +1095,6 @@ internal class BodyComplexityScorer(
      *
      * @param maxOps Configured maximum operand threshold.
      * @return True when style checks are enabled, [maxOps] is positive, and not suppressed.
-     * @see [StyleOptions]
      */
     private fun isConditionStyleActive(maxOps: Int): Boolean =
         styleOptions.enabled && maxOps > 0 && !suppressed
@@ -820,29 +1103,31 @@ internal class BodyComplexityScorer(
      * Scores `try`, `catch`, and `finally` blocks at [nesting].
      *
      * @param nesting Current enclosing nesting depth.
-     * @see [scoreBlock]
      */
     private fun scoreTry(nesting: Int) {
+        val tryIndent = tokens.lineIndent
         val prevCollecting = collectingConditionOps
         collectingConditionOps = false
         try {
             tokens.advance()
             if (tokens.kind == TokenKind.LBRACE)
-                scoreBlock(nesting)
+                scoreBlock(nesting, tryIndent)
 
             while (tokens.kind == TokenKind.KW_CATCH) {
+                val catchIndent = tokens.lineIndent
                 addIncrement(tokens.line, "catch", nesting = nesting)
                 tokens.advance()
                 if (tokens.kind == TokenKind.LPAREN)
                     scoreParenGroup(nesting, inheritedOp = null)
                 if (tokens.kind == TokenKind.LBRACE)
-                    scoreBlock(nesting + 1)
+                    scoreBlock(nesting + 1, minOf(catchIndent, tokens.lineIndent))
             }
 
             if (tokens.kind == TokenKind.KW_FINALLY) {
+                val finallyIndent = tokens.lineIndent
                 tokens.advance()
                 if (tokens.kind == TokenKind.LBRACE)
-                    scoreBlock(nesting)
+                    scoreBlock(nesting, finallyIndent)
             }
         } finally {
             collectingConditionOps = prevCollecting
@@ -853,9 +1138,9 @@ internal class BodyComplexityScorer(
      * Scores a nested local or anonymous function at `nesting + 1`.
      *
      * @param nesting Current enclosing nesting depth.
-     * @see [skipNestedFunctionHeader]
      */
     private fun scoreNestedFunction(nesting: Int) {
+        val headerIndent = tokens.lineIndent
         val savedName = functionName
         val prevCollecting = collectingConditionOps
         functionName = null
@@ -864,7 +1149,7 @@ internal class BodyComplexityScorer(
             tokens.advance()
             skipNestedFunctionHeader(nesting + 1)
             if (tokens.kind == TokenKind.LBRACE) {
-                scoreBlock(nesting + 1)
+                scoreBlock(nesting + 1, minOf(headerIndent, tokens.lineIndent))
             } else if (tokens.kind == TokenKind.EQ) {
                 tokens.advance()
                 scoreExpression(nesting + 1, allowComma = false)
@@ -879,7 +1164,6 @@ internal class BodyComplexityScorer(
      * Skips a nested function signature while scoring any default parameter expressions.
      *
      * @param bodyNesting Nesting depth used for default-value expressions.
-     * @see [scoreNestedFunction]
      */
     private fun skipNestedFunctionHeader(bodyNesting: Int) {
         while (tokens.kind != TokenKind.EOF) {
@@ -898,9 +1182,9 @@ internal class BodyComplexityScorer(
      * Scores an anonymous `object` literal expression at `nesting + 1`.
      *
      * @param nesting Current enclosing nesting depth.
-     * @see [scoreBlock]
      */
     private fun scoreObjectLiteral(nesting: Int) {
+        val headerIndent = tokens.lineIndent
         val savedName = functionName
         val prevCollecting = collectingConditionOps
         functionName = null
@@ -915,7 +1199,7 @@ internal class BodyComplexityScorer(
                 }
             }
             if (tokens.kind == TokenKind.LBRACE)
-                scoreBlock(nesting + 1)
+                scoreBlock(nesting + 1, minOf(headerIndent, tokens.lineIndent))
         } finally {
             functionName = savedName
             collectingConditionOps = prevCollecting
@@ -930,7 +1214,6 @@ internal class BodyComplexityScorer(
      * @param allowComma Whether commas are consumed inside this expression.
      * @param stopAtAccessor Whether to stop at a newline-starting `get`/`set` accessor.
      * @return Last logical operator kind encountered in the chain, or null.
-     * @see [scoreOperandChain]
      */
     private fun scoreLogicalChain(
         nesting: Int,
@@ -977,7 +1260,6 @@ internal class BodyComplexityScorer(
      *
      * @param lastOp Previous logical operator kind in the chain, or null.
      * @return Current logical operator [TokenKind].
-     * @see [scoreLogicalChain]
      */
     private fun recordLogicalOperator(lastOp: TokenKind?): TokenKind {
         val opKind = tokens.kind
@@ -998,7 +1280,6 @@ internal class BodyComplexityScorer(
      * @param directOps Count of `&&`/`||` operators in the chain.
      * @param hasSameLineOperands True if consecutive operands share a source line.
      * @param chainStartLine Starting line number of the boolean chain.
-     * @see [scoreLogicalChain]
      */
     private fun checkChainOperandLayout(
         isConditionRoot: Boolean,
@@ -1028,7 +1309,6 @@ internal class BodyComplexityScorer(
      * @param allowComma Whether commas are part of this operand.
      * @param stopAtAccessor Whether to stop before a newline-starting accessor.
      * @return Effective trailing operator kind, or null.
-     * @see [stepOperandToken]
      */
     private fun scoreOperandChain(
         nesting: Int,
@@ -1060,9 +1340,10 @@ internal class BodyComplexityScorer(
      * @param nesting Current enclosing nesting depth.
      * @param state Mutable operand scanning state.
      * @return True when a labeled loop completed the operand.
-     * @see [scoreOperandChain]
      */
     private fun stepOperandToken(nesting: Int, state: OperandState): Boolean {
+        if (tokens.hadNewlineBefore && isIndentationActive())
+            collector?.checkLineIndentation(tokens)
         if (stepControlOrScopedOperand(nesting, state))
             return false
         return stepPrimaryOperand(nesting, state)
@@ -1074,7 +1355,6 @@ internal class BodyComplexityScorer(
      * @param nesting Current enclosing nesting depth.
      * @param state Mutable operand scanning state.
      * @return True when a scoped/control operand was consumed.
-     * @see [stepPrimaryOperand]
      */
     private fun stepControlOrScopedOperand(nesting: Int, state: OperandState): Boolean {
         when (tokens.kind) {
@@ -1101,7 +1381,6 @@ internal class BodyComplexityScorer(
      * @param nesting Current enclosing nesting depth.
      * @param state Mutable operand scanning state.
      * @return True when a labeled loop completed the operand.
-     * @see [stepOperandToken]
      */
     private fun stepPrimaryOperand(nesting: Int, state: OperandState): Boolean {
         val kind = tokens.kind
@@ -1140,7 +1419,6 @@ internal class BodyComplexityScorer(
      *
      * @param state Mutable operand scanning state.
      * @return Always false.
-     * @see [stepPrimaryOperand]
      */
     private fun stepThisOperand(state: OperandState): Boolean {
         state.resetChain()
@@ -1157,7 +1435,6 @@ internal class BodyComplexityScorer(
      * @param kind Current selector token kind (`DOT` or `SAFE_DOT`).
      * @param state Mutable operand scanning state.
      * @return Always false.
-     * @see [stepPrimaryOperand]
      */
     private fun stepDotOperand(kind: TokenKind, state: OperandState): Boolean {
         val keepThis = state.prevKind == TokenKind.KW_THIS
@@ -1179,7 +1456,6 @@ internal class BodyComplexityScorer(
      *
      * @param kind Current [TokenKind].
      * @param state Mutable operand scanning state.
-     * @see [stepPrimaryOperand]
      */
     private fun stepOtherPrimaryOperand(kind: TokenKind, state: OperandState) {
         when (kind) {
@@ -1197,7 +1473,6 @@ internal class BodyComplexityScorer(
      * Handles `<` either as opening generic call type arguments or as a comparison operator.
      *
      * @param state Mutable operand scanning state.
-     * @see [stepOtherPrimaryOperand]
      */
     private fun stepGenericOpenOrOperator(state: OperandState) {
         if (state.pendingGenericCall || state.typeArgDepth > 0)
@@ -1211,7 +1486,6 @@ internal class BodyComplexityScorer(
      * Handles `>` either closing generic call type arguments or as a comparison operator.
      *
      * @param state Mutable operand scanning state.
-     * @see [stepOtherPrimaryOperand]
      */
     private fun stepGenericCloseOrOperator(state: OperandState) {
         if (state.typeArgDepth <= 0) {
@@ -1225,42 +1499,62 @@ internal class BodyComplexityScorer(
             if (isDirectCallFollower()) {
                 if (state.chainHasCall && !state.pendingGenericCallBrokeLine)
                     reportChainedCall(state.pendingGenericCallDotLine)
+                if (state.pendingGenericIsFilter && state.lastCallWasFilter)
+                    reportConsecutiveFilter(state.pendingGenericCallLine)
                 state.chainHasCall = true
+                state.lastCallWasFilter = state.pendingGenericIsFilter
+                state.pendingTrailingFilter =
+                    state.pendingGenericIsFilter &&
+                        tokens.kind == TokenKind.LBRACE &&
+                        !tokens.hadNewlineBefore
+            } else {
+                state.lastCallWasFilter = false
+                state.pendingTrailingFilter = false
             }
             state.pendingGenericCall = false
         }
     }
 
     /**
-     * Scores a `{ ... }` lambda expression while checking `method-reference` rules.
+     * Scores a `{ ... }` lambda expression while checking `method-reference`, `filter-not-null`,
+     * and indentation rules.
      *
      * @param nesting Nesting depth inside the lambda block.
      * @param state Enclosing operand chain state.
-     * @see [LambdaMethodReferenceTracker]
      */
     private fun scoreLambda(nesting: Int, state: OperandState) {
-        if (!isTrailingLambdaFollower(state.prevKind))
+        val isTrailing = isTrailingLambdaFollower(state.prevKind)
+        if (!isTrailing)
             state.resetChain()
+        val isFilterLambda = isTrailing && state.pendingTrailingFilter
+        state.pendingTrailingFilter = false
         val allowImplicitIt = !state.lastCalleeWasZeroArg
         state.lastCalleeWasZeroArg = false
         val tracker = methodRefTracker
-        if (!isMethodReferenceActive() || tracker == null) {
-            scoreBlock(nesting)
+        val checkRef = isMethodReferenceActive()
+        val checkFilterNull = isFilterLambda && isFilterNotNullActive()
+        val baseIndent = tokens.lineIndent
+        if ((!checkRef && !checkFilterNull) || tracker == null) {
+            scoreBlock(nesting, baseIndent)
             return
         }
-        val savedDepth = tracker.enterLambda(tokens, tokens.line, allowImplicitIt)
-        val prevCollecting = collectingConditionOps
-        collectingConditionOps = false
+        val savedDepth = tracker.enterLambda(
+            tokens = tokens,
+            lambdaLine = tokens.line,
+            allowImplicitIt = allowImplicitIt,
+            checkMethodReference = checkRef,
+            checkFilterNotNull = checkFilterNull
+        )
         try {
-            tokens.advance()
-            while (tokens.kind != TokenKind.EOF && tokens.kind != TokenKind.RBRACE)
-                stepBlockStatement(nesting)
-            tracker.exitLambda(tokens, collector)
-            if (tokens.kind == TokenKind.RBRACE)
-                tokens.advance()
+            scoreDelimitedBlock(
+                nesting = nesting,
+                openLine = tokens.line,
+                baseIndent = baseIndent,
+                lambdaTracker = tracker,
+                isLambda = true
+            )
         } finally {
             tracker.restoreDepth(tokens, savedDepth)
-            collectingConditionOps = prevCollecting
         }
     }
 
@@ -1269,7 +1563,6 @@ internal class BodyComplexityScorer(
      *
      * @param prevKind Immediately preceding [TokenKind], or null.
      * @return True for `name { ... }`, `name(...) { ... }`, or `name<...> { ... }`.
-     * @see [scoreLambda]
      */
     private fun isTrailingLambdaFollower(prevKind: TokenKind?): Boolean =
         prevKind == TokenKind.IDENTIFIER ||
@@ -1280,7 +1573,6 @@ internal class BodyComplexityScorer(
      * Returns whether lambda-to-method-reference checks are enabled in this scope.
      *
      * @return True when style checks, `methodReference`, and [methodRefTracker] are active.
-     * @see [StyleOptions]
      */
     private fun isMethodReferenceActive(): Boolean =
         styleOptions.enabled &&
@@ -1289,19 +1581,59 @@ internal class BodyComplexityScorer(
             methodRefTracker != null
 
     /**
+     * Returns whether redundant non-null `.filter` checks are active in this scope.
+     *
+     * @return True when style checks, `filterNotNull`, and [methodRefTracker] are active.
+     */
+    private fun isFilterNotNullActive(): Boolean =
+        styleOptions.enabled &&
+            styleOptions.filterNotNull &&
+            !suppressed &&
+            methodRefTracker != null
+
+    /**
+     * Returns whether consecutive-`.filter` checks are active in this scope.
+     *
+     * @return True when style checks and `consecutiveFilter` are enabled and not suppressed.
+     */
+    private fun isConsecutiveFilterActive(): Boolean =
+        styleOptions.enabled && styleOptions.consecutiveFilter && !suppressed
+
+    /**
+     * Returns whether source indentation checks are active in this scope.
+     *
+     * @return True when style checks and `indentation` are enabled and not suppressed.
+     */
+    private fun isIndentationActive(): Boolean =
+        styleOptions.enabled && styleOptions.indentation && !suppressed
+
+    /**
      * Returns whether chained-call-newline checks are enabled in this scope.
      *
      * @return True when style checks and `chainedCallNewLine` are enabled and not suppressed.
-     * @see [StyleOptions]
      */
     private fun isChainedCallNewlineActive(): Boolean =
         styleOptions.enabled && styleOptions.chainedCallNewLine && !suppressed
 
     /**
+     * Emits a `consecutive-filter` violation when a `.filter` call directly follows another `.filter`.
+     *
+     * @param filterLine One-based line number of the redundant `.filter` identifier.
+     */
+    private fun reportConsecutiveFilter(filterLine: Int) {
+        if (!isConsecutiveFilterActive() || filterLine <= 0)
+            return
+        collector?.addStyle(
+            "consecutive-filter",
+            filterLine,
+            "Merge consecutive '.filter' calls into a single '.filter' predicate."
+        )
+    }
+
+    /**
      * Reports a `chained-call-newline` violation once per line when [dotLine] is eligible.
      *
      * @param dotLine One-based line number of the selector triggering the violation.
-     * @see [StyleOptions]
      */
     private fun reportChainedCall(dotLine: Int) {
         if (!isChainedCallNewlineActive() || dotLine <= 0 || dotLine == lastChainedCallViolationLine)
@@ -1318,7 +1650,6 @@ internal class BodyComplexityScorer(
      * Consumes a unary `!` operator and any immediately following parenthesized group.
      *
      * @param nesting Current enclosing nesting depth.
-     * @see [stepPrimaryOperand]
      */
     private fun stepBangOperand(nesting: Int) {
         tokens.advance()
@@ -1331,12 +1662,13 @@ internal class BodyComplexityScorer(
      *
      * @param nesting Current enclosing nesting depth.
      * @param state Mutable operand scanning state.
-     * @see [isGroupingParen]
      */
     private fun stepParenOperand(nesting: Int, state: OperandState) {
         val grouping = isGroupingParen(state.prevKind)
         if (grouping)
             state.resetChain()
+        else
+            state.pendingTrailingFilter = false
         val passInherited = if (state.prevKind == null || state.prevKind == TokenKind.EQ)
             state.lastOp
         else
@@ -1358,7 +1690,6 @@ internal class BodyComplexityScorer(
      *
      * @param prevKind Immediately preceding [TokenKind], or null at expression start.
      * @return True when the parenthesized group contributes to an enclosing boolean condition.
-     * @see [stepParenOperand]
      */
     private fun isGroupingParen(prevKind: TokenKind?): Boolean =
         when (prevKind) {
@@ -1378,15 +1709,25 @@ internal class BodyComplexityScorer(
      * @param nesting Current enclosing nesting depth.
      * @param state Mutable operand scanning state.
      * @return True if the identifier introduced a labeled loop construct.
-     * @see [scoreIdentifierOrCall]
      */
     private fun stepIdentifierOperand(nesting: Int, state: OperandState): Boolean {
         val identHadNewline = tokens.hadNewlineBefore
+        val identLine = tokens.line
         val prevKind = state.prevKind
+        val isQualified = prevKind == TokenKind.DOT || prevKind == TokenKind.SAFE_DOT
+        val isFilterCall = isQualified && !tokens.isBacktickIdentifier && tokens.textEquals("filter")
         val isZeroArg = isMethodReferenceActive() &&
             methodRefTracker?.isZeroArgCallee(tokens) == true
         val handled = scoreIdentifierOrCall(nesting, prevKind, state.prevWasThis)
-        updateChainAfterIdentifier(state, handled, prevKind, identHadNewline, isZeroArg)
+        updateChainAfterIdentifier(
+            state = state,
+            handled = handled,
+            prevKind = prevKind,
+            identHadNewline = identHadNewline,
+            identLine = identLine,
+            isFilterCall = isFilterCall,
+            isZeroArg = isZeroArg
+        )
         state.prevKind = handled
         state.prevWasThis = false
         state.consumedAny = true
@@ -1394,20 +1735,23 @@ internal class BodyComplexityScorer(
     }
 
     /**
-     * Updates call-chain and zero-arg-callee state after consuming an identifier operand.
+     * Updates call-chain, filter-chain, and zero-arg-callee state after consuming an identifier operand.
      *
      * @param state Mutable operand scanning state.
      * @param handled Normalized token kind returned by [scoreIdentifierOrCall].
      * @param prevKind Token kind before the identifier.
      * @param identHadNewline True when a newline preceded the identifier itself.
+     * @param identLine One-based line number of the identifier.
+     * @param isFilterCall True when the qualified identifier is `filter`.
      * @param isZeroArg True when the identifier matched a zero-parameter lambda callee.
-     * @see [stepIdentifierOperand]
      */
     private fun updateChainAfterIdentifier(
         state: OperandState,
         handled: TokenKind,
         prevKind: TokenKind?,
         identHadNewline: Boolean,
+        identLine: Int,
+        isFilterCall: Boolean,
         isZeroArg: Boolean
     ) {
         if (handled != TokenKind.IDENTIFIER || state.typeArgDepth > 0)
@@ -1416,23 +1760,33 @@ internal class BodyComplexityScorer(
         val isGenericCandidate = tokens.kind == TokenKind.LT && !tokens.hadSpaceBefore
         state.lastCalleeWasZeroArg = isZeroArg && (isDirectCall || isGenericCandidate)
         if (prevKind == TokenKind.DOT || prevKind == TokenKind.SAFE_DOT)
-            updateQualifiedChainIdentifier(state, identHadNewline, isDirectCall, isGenericCandidate)
+            updateQualifiedChainIdentifier(
+                state = state,
+                identHadNewline = identHadNewline,
+                identLine = identLine,
+                isFilterCall = isFilterCall,
+                isDirectCall = isDirectCall,
+                isGenericCandidate = isGenericCandidate
+            )
         else
             startNewChainFromIdentifier(state, isDirectCall, isGenericCandidate)
     }
 
     /**
-     * Updates chain state and emits `chained-call-newline` on a qualified call following `.` or `?.`.
+     * Updates chain state and emits `chained-call-newline` or `consecutive-filter` on a qualified call.
      *
      * @param state Mutable operand scanning state.
      * @param identHadNewline True when a newline preceded the member identifier.
+     * @param identLine One-based line number of the member identifier.
+     * @param isFilterCall True when the member identifier is `filter`.
      * @param isDirectCall True when followed by `(` or same-line `{`.
      * @param isGenericCandidate True when followed immediately by `<`.
-     * @see [updateChainAfterIdentifier]
      */
     private fun updateQualifiedChainIdentifier(
         state: OperandState,
         identHadNewline: Boolean,
+        identLine: Int,
+        isFilterCall: Boolean,
         isDirectCall: Boolean,
         isGenericCandidate: Boolean
     ) {
@@ -1440,14 +1794,23 @@ internal class BodyComplexityScorer(
         if (isDirectCall) {
             if (state.chainHasCall && !brokeBeforeCall)
                 reportChainedCall(state.pendingDotLine)
+            if (isFilterCall && state.lastCallWasFilter)
+                reportConsecutiveFilter(identLine)
             state.chainHasCall = true
+            state.lastCallWasFilter = isFilterCall
+            state.pendingTrailingFilter =
+                isFilterCall && tokens.kind == TokenKind.LBRACE && !tokens.hadNewlineBefore
             state.pendingGenericCall = false
         } else if (isGenericCandidate) {
             state.pendingGenericCall = true
             state.pendingGenericCallBrokeLine = brokeBeforeCall
             state.pendingGenericCallDotLine = state.pendingDotLine
+            state.pendingGenericIsFilter = isFilterCall
+            state.pendingGenericCallLine = identLine
         } else {
             state.pendingGenericCall = false
+            state.lastCallWasFilter = false
+            state.pendingTrailingFilter = false
         }
     }
 
@@ -1457,7 +1820,6 @@ internal class BodyComplexityScorer(
      * @param state Mutable operand scanning state.
      * @param isDirectCall True when followed by `(` or same-line `{`.
      * @param isGenericCandidate True when followed immediately by `<`.
-     * @see [updateChainAfterIdentifier]
      */
     private fun startNewChainFromIdentifier(
         state: OperandState,
@@ -1470,6 +1832,10 @@ internal class BodyComplexityScorer(
         state.pendingGenericCall = isGenericCandidate
         state.pendingGenericCallBrokeLine = true
         state.pendingGenericCallDotLine = -1
+        state.pendingGenericIsFilter = false
+        state.pendingGenericCallLine = -1
+        state.lastCallWasFilter = false
+        state.pendingTrailingFilter = false
     }
 
     /**
@@ -1477,7 +1843,6 @@ internal class BodyComplexityScorer(
      *
      * @param kind Opening or simple token kind.
      * @return Normalized trailing [TokenKind].
-     * @see [stepPrimaryOperand]
      */
     private fun resolvedPrevKind(kind: TokenKind): TokenKind =
         when (kind) {
@@ -1497,7 +1862,6 @@ internal class BodyComplexityScorer(
      * @param stopAtAccessor Whether to stop at a newline-starting `get`/`set` accessor.
      * @param inTypeArgs True when scanning inside generic `<...>` call type arguments.
      * @return True when the operand should stop before [kind].
-     * @see [continuesAcrossNewline]
      */
     private fun shouldStopExpression(
         kind: TokenKind,
@@ -1522,14 +1886,12 @@ internal class BodyComplexityScorer(
      * @param kind Current [TokenKind].
      * @param prevKind Immediately preceding [TokenKind].
      * @return True when the property initializer has ended before a trailing accessor declaration.
-     * @see [shouldStopExpression]
      */
     private fun isPropertyAccessorStart(kind: TokenKind, prevKind: TokenKind?): Boolean {
         if (kind == TokenKind.AT && isValueToken(prevKind))
             return true
-        if (kind != TokenKind.IDENTIFIER || tokens.isBacktickIdentifier)
-            return false
-        if (!isUnqualifiedMemberContinuation(prevKind))
+        val isIdent = kind == TokenKind.IDENTIFIER && !tokens.isBacktickIdentifier
+        if (!isIdent || !isUnqualifiedMemberContinuation(prevKind))
             return false
         if (tokens.hadNewlineBefore && isAccessorKeyword())
             return true
@@ -1541,7 +1903,6 @@ internal class BodyComplexityScorer(
      *
      * @param prevKind Immediately preceding [TokenKind].
      * @return True when a member-level accessor keyword/modifier may follow [prevKind].
-     * @see [isPropertyAccessorStart]
      */
     private fun isUnqualifiedMemberContinuation(prevKind: TokenKind?): Boolean =
         prevKind != TokenKind.DOT &&
@@ -1553,7 +1914,6 @@ internal class BodyComplexityScorer(
      * Returns whether the current identifier is a visibility modifier allowed before `get` / `set`.
      *
      * @return True for `private`, `protected`, `internal`, or `public`.
-     * @see [isPropertyAccessorStart]
      */
     private fun isAccessorModifierKeyword(): Boolean =
         tokens.textEquals("private") ||
@@ -1568,7 +1928,6 @@ internal class BodyComplexityScorer(
      * @param allowComma Whether commas are consumed as part of the enclosing syntax.
      * @param inTypeArgs True when scanning inside generic `<...>` call type arguments.
      * @return True when [kind] terminates the operand.
-     * @see [shouldStopExpression]
      */
     private fun isHardExpressionTerminator(
         kind: TokenKind,
@@ -1592,7 +1951,6 @@ internal class BodyComplexityScorer(
      * Returns whether the current token is a `get` or `set` property accessor keyword.
      *
      * @return True when the current identifier is `get` or `set`.
-     * @see [shouldStopExpression]
      */
     private fun isAccessorKeyword(): Boolean =
         tokens.kind == TokenKind.IDENTIFIER && (tokens.textEquals("get") || tokens.textEquals("set"))
@@ -1603,7 +1961,6 @@ internal class BodyComplexityScorer(
      * @param kind Current [TokenKind].
      * @param prevKind Preceding [TokenKind].
      * @return True when line continuation is valid between [prevKind] and [kind].
-     * @see [shouldStopExpression]
      */
     private fun continuesAcrossNewline(kind: TokenKind, prevKind: TokenKind?): Boolean {
         if (kind == TokenKind.DOT || kind == TokenKind.SAFE_DOT || kind == TokenKind.OPERATOR)
@@ -1617,7 +1974,6 @@ internal class BodyComplexityScorer(
             TokenKind.GT,
             TokenKind.COLON,
             TokenKind.DOUBLE_COLON,
-            TokenKind.KW_RETURN,
             TokenKind.KW_THROW,
             TokenKind.BANG -> true
             else -> false
@@ -1631,7 +1987,6 @@ internal class BodyComplexityScorer(
      * @param prevKind Immediately preceding [TokenKind].
      * @param prevWasThis True when the identifier follows `this.`.
      * @return Effective [TokenKind] produced by consuming the identifier (or labeled loop).
-     * @see [isDirectSelfRecursion]
      */
     private fun scoreIdentifierOrCall(
         nesting: Int,
@@ -1683,7 +2038,6 @@ internal class BodyComplexityScorer(
      * @param prevWasThis True when qualified specifically by `this.`.
      * @param isCall True when followed by `(` or inline `{`.
      * @return True when a Sonar recursion increment applies.
-     * @see [scoreIdentifierOrCall]
      */
     private fun isDirectSelfRecursion(
         matchesSelfName: Boolean,
@@ -1704,7 +2058,6 @@ internal class BodyComplexityScorer(
      * @param isQualified True when preceded by `.` or `?.`.
      * @param isCallableRef True when preceded by `::`.
      * @param identLine One-based line number of the `mockk` identifier.
-     * @see [scoreIdentifierOrCall]
      */
     private fun checkDirectMockKViolation(
         isMockKToken: Boolean,
@@ -1727,7 +2080,6 @@ internal class BodyComplexityScorer(
      * Returns whether the token after an identifier opens a direct call or trailing lambda.
      *
      * @return True for `(` or same-line `{`.
-     * @see [scoreIdentifierOrCall]
      */
     private fun isDirectCallFollower(): Boolean =
         tokens.kind == TokenKind.LPAREN ||
@@ -1740,7 +2092,6 @@ internal class BodyComplexityScorer(
      * @param isCall True when followed by `(` or same-line `{`.
      * @param hadNewline True when a newline preceded the identifier.
      * @return True when [functionTracker] should record the identifier.
-     * @see [FunctionUsageTracker]
      */
     private fun isFunctionReferenceSite(
         prevKind: TokenKind?,
@@ -1757,7 +2108,6 @@ internal class BodyComplexityScorer(
      *
      * @param kind Preceding [TokenKind].
      * @return True for value-producing tokens.
-     * @see [isFunctionReferenceSite]
      */
     private fun isValueToken(kind: TokenKind?): Boolean =
         when (kind) {
@@ -1775,7 +2125,6 @@ internal class BodyComplexityScorer(
      *
      * @param kind Following [TokenKind].
      * @return True when [kind] can start an infix argument without a preceding newline.
-     * @see [isFunctionReferenceSite]
      */
     private fun isInfixRhsToken(kind: TokenKind): Boolean {
         if (tokens.hadNewlineBefore)
@@ -1795,7 +2144,6 @@ internal class BodyComplexityScorer(
      *
      * @param nesting Current enclosing nesting depth.
      * @return Loop keyword [TokenKind] when matched, or [TokenKind.IDENTIFIER].
-     * @see [scoreLoopWithHeader]
      */
     private fun scoreLabeledLoopIfPresent(nesting: Int): TokenKind {
         tokens.advance()
@@ -1820,7 +2168,6 @@ internal class BodyComplexityScorer(
      * Scores `break` or `continue` and records an increment when targeting an explicit `@label`.
      *
      * @param keyword Jump keyword (`break` or `continue`).
-     * @see [Increment]
      */
     private fun scoreJump(keyword: String) {
         val jumpLine = tokens.line
@@ -1836,8 +2183,6 @@ internal class BodyComplexityScorer(
 
     /**
      * Consumes a `return` or labeled `return@label` expression prefix.
-     *
-     * @see [stepPrimaryOperand]
      */
     private fun scoreReturnOrLabel() {
         tokens.advance()
@@ -1854,7 +2199,6 @@ internal class BodyComplexityScorer(
      * @param nesting Current enclosing nesting depth.
      * @param inheritedOp Logical operator inherited from an enclosing grouping context.
      * @return Logical operator for single-entry groups, or null.
-     * @see [scoreLogicalChain]
      */
     private fun scoreParenGroup(nesting: Int, inheritedOp: TokenKind?): TokenKind? {
         if (tokens.kind != TokenKind.LPAREN)
@@ -1889,7 +2233,6 @@ internal class BodyComplexityScorer(
      * Scores a balanced `[...]` indexing or collection literal group.
      *
      * @param nesting Current enclosing nesting depth.
-     * @see [scoreExpression]
      */
     private fun scoreBracketGroup(nesting: Int) {
         if (tokens.kind != TokenKind.LBRACKET)
@@ -1914,7 +2257,6 @@ internal class BodyComplexityScorer(
      * Scores statements inside a `${...}` string template interpolation block.
      *
      * @param nesting Current enclosing nesting depth.
-     * @see [stepControlOrScopedOperand]
      */
     private fun scoreTemplateExpression(nesting: Int) {
         val prevCollecting = collectingConditionOps
@@ -1938,8 +2280,6 @@ internal class BodyComplexityScorer(
 
     /**
      * Skips generic `<...>` type arguments inside a local property declaration.
-     *
-     * @see [stepLocalPropertyToken]
      */
     private fun skipTypeArgs() {
         if (tokens.kind != TokenKind.LT)
@@ -1962,7 +2302,6 @@ internal class BodyComplexityScorer(
      *
      * @param kind Current [TokenKind].
      * @return True when [kind] introduces a new statement.
-     * @see [stepLocalPropertyToken]
      */
     private fun isStatementStart(kind: TokenKind): Boolean =
         when (kind) {
@@ -1986,7 +2325,6 @@ internal class BodyComplexityScorer(
      * @param line One-based line number of the construct.
      * @param reason Human-readable construct label.
      * @param nesting Nesting penalty (`0` when construct adds no nesting increment).
-     * @see [Increment]
      */
     private fun addIncrement(line: Int, reason: String, nesting: Int) {
         val target = collected

@@ -21,7 +21,6 @@ object CognitiveComplexityRule {
      * @param source Kotlin source code to analyze.
      * @param displayPath Logical path recorded in each resulting [FunctionReport].
      * @return Ordered list of [FunctionReport] entries discovered in [source].
-     * @see [FunctionReport]
      */
     fun analyzeSource(source: CharSequence, displayPath: String = "<memory>"): List<FunctionReport> =
         analyzeReader(StringReader(source.toString()), displayPath)
@@ -34,8 +33,6 @@ object CognitiveComplexityRule {
      * @param displayPath Logical path recorded in each resulting [FunctionReport].
      * @param onChunk Optional callback invoked for every buffered chunk read from [reader].
      * @return Ordered list of [FunctionReport] entries discovered in the stream.
-     * @see [KotlinTokenStream]
-     * @see [KotlinComplexityParser]
      */
     fun analyzeReader(
         reader: Reader,
@@ -72,7 +69,6 @@ object CognitiveComplexityRule {
      * @param compiledPatterns Precompiled forbidden token-sequence patterns active for this file.
      * @param onChunk Optional chunk listener (for example [devtools.linter.linelength.LineLengthStreamScanner]).
      * @return [ParsedFileResult] containing all enabled rule outputs for this file.
-     * @see [ParsedFileResult]
      */
     internal fun analyzeAllRules(
         reader: Reader,

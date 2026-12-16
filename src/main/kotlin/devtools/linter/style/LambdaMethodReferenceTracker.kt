@@ -9,24 +9,46 @@ internal class LambdaMethodReferenceTracker {
         var state: Int = STATE_START,
         var line: Int = -1,
         var allowImplicitIt: Boolean = true,
+        var checkMethodRef: Boolean = true,
+        var checkFilterNotNull: Boolean = false,
         var firstIdent: String = "",
         var paramName: String = "",
-        var memberName: String = ""
+        var memberName: String = "",
+        var nullState: Int = NULL_START,
+        var nullParam: String = "it",
+        var nullLhs: String = ""
     ) {
         /**
          * Resets this pooled frame before tracking a newly entered lambda literal.
          *
          * @param lambdaLine One-based opening line number of `{`.
          * @param allowImplicit Whether implicit `it` shorthands may be flagged in this lambda.
-         * @see [LambdaMethodReferenceTracker]
+         * @param checkMethodReference Whether `method-reference` rules are enabled for this lambda.
+         * @param checkNonNullFilter Whether this lambda is a `.filter { ... }` non-null candidate.
          */
-        fun reset(lambdaLine: Int, allowImplicit: Boolean) {
-            state = STATE_START
+        fun reset(
+            lambdaLine: Int,
+            allowImplicit: Boolean,
+            checkMethodReference: Boolean,
+            checkNonNullFilter: Boolean
+        ) {
+            state = if (checkMethodReference)
+                STATE_START
+            else
+                STATE_REJECTED
             line = lambdaLine
             allowImplicitIt = allowImplicit
+            checkMethodRef = checkMethodReference
+            checkFilterNotNull = checkNonNullFilter
             firstIdent = ""
             paramName = ""
             memberName = ""
+            nullState = if (checkNonNullFilter)
+                NULL_START
+            else
+                NULL_REJECTED
+            nullParam = "it"
+            nullLhs = ""
         }
     }
 
@@ -48,6 +70,14 @@ internal class LambdaMethodReferenceTracker {
         private const val STATE_MATCHED_MEMBER_CALL: Int = 13
         private const val STATE_MATCHED_FUNC_CALL: Int = 14
         private const val STATE_REJECTED: Int = 15
+        private const val NULL_START: Int = 0
+        private const val NULL_AFTER_FIRST: Int = 1
+        private const val NULL_AFTER_ARROW: Int = 2
+        private const val NULL_EXPECT_OP: Int = 3
+        private const val NULL_EXPECT_RHS: Int = 4
+        private const val NULL_BEFORE_RBRACE: Int = 5
+        private const val NULL_MATCHED: Int = 6
+        private const val NULL_REJECTED: Int = 7
 
         private val ZERO_ARG_LAMBDA_CALLEES: Array<String> = arrayOf(
             "run",
@@ -97,7 +127,6 @@ internal class LambdaMethodReferenceTracker {
      *
      * @param tokens Token stream positioned on an identifier token.
      * @return True when an immediate lambda uses receiver/outer `it` instead of an inner transform arg.
-     * @see [ZERO_ARG_LAMBDA_CALLEES]
      */
     fun isZeroArgCallee(tokens: KotlinTokenStream): Boolean {
         if (tokens.kind != TokenKind.IDENTIFIER || tokens.isBacktickIdentifier)
@@ -116,15 +145,24 @@ internal class LambdaMethodReferenceTracker {
      * @param tokens Active token stream where [LambdaMethodReferenceTracker] will observe tokens.
      * @param lambdaLine One-based opening line number of `{`.
      * @param allowImplicitIt True when `{ it.x }` belongs to this lambda rather than an outer scope.
+     * @param checkMethodReference True when `method-reference` checks are active.
+     * @param checkFilterNotNull True when checking a trailing `.filter { ... }` non-null lambda.
      * @return Frame depth prior to pushing, to be passed to [restoreDepth] on unwind.
-     * @see [exitLambda]
      */
-    fun enterLambda(tokens: KotlinTokenStream, lambdaLine: Int, allowImplicitIt: Boolean): Int {
+    fun enterLambda(
+        tokens: KotlinTokenStream,
+        lambdaLine: Int,
+        allowImplicitIt: Boolean,
+        checkMethodReference: Boolean = true,
+        checkFilterNotNull: Boolean = false
+    ): Int {
         val previousDepth = depth
-        if (previousDepth > 0)
+        if (previousDepth > 0) {
             frames[previousDepth - 1].state = STATE_REJECTED
+            frames[previousDepth - 1].nullState = NULL_REJECTED
+        }
         ensureCapacity(previousDepth + 1)
-        frames[previousDepth].reset(lambdaLine, allowImplicitIt)
+        frames[previousDepth].reset(lambdaLine, allowImplicitIt, checkMethodReference, checkFilterNotNull)
         depth = previousDepth + 1
         if (depth == 1)
             tokens.lambdaObserver = this
@@ -135,19 +173,117 @@ internal class LambdaMethodReferenceTracker {
      * Advances the active lambda's state machine on each token emitted inside its `{ ... }` body.
      *
      * @param tokens Token stream positioned on the newly read token.
-     * @see [enterLambda]
      */
     fun onToken(tokens: KotlinTokenStream) {
         if (depth <= 0)
             return
         val frame = frames[depth - 1]
         when (frame.state) {
-            STATE_REJECTED -> return
+            STATE_REJECTED -> Unit
             STATE_START -> stepStart(frame, tokens)
             STATE_AFTER_FIRST_IDENT -> stepAfterFirstIdent(frame, tokens)
             STATE_AFTER_ARROW -> stepAfterArrow(frame, tokens)
             else -> stepMemberOrCallState(frame, tokens)
         }
+        stepFilterNotNullState(frame, tokens)
+    }
+
+    /**
+     * Advances the redundant non-null `.filter` lambda state machine for [frame].
+     *
+     * @param frame Active lambda tracking frame.
+     * @param tokens Token stream positioned on the new token.
+     */
+    private fun stepFilterNotNullState(frame: Frame, tokens: KotlinTokenStream) {
+        frame.nullState = when (frame.nullState) {
+            NULL_REJECTED -> return
+            NULL_START -> startNullFilter(frame, tokens)
+            NULL_AFTER_FIRST -> stepNullAfterFirst(frame, tokens)
+            NULL_AFTER_ARROW -> captureNullLhs(frame, tokens)
+            NULL_EXPECT_OP -> expectNotEqualOp(tokens, NULL_EXPECT_RHS)
+            NULL_EXPECT_RHS -> matchNullRhs(frame, tokens)
+            NULL_BEFORE_RBRACE -> requireKind(tokens.kind, TokenKind.RBRACE, NULL_MATCHED, NULL_REJECTED)
+            else -> NULL_REJECTED
+        }
+    }
+
+    /**
+     * Records the first token inside a candidate `.filter { ... }` non-null lambda.
+     *
+     * @param frame Active lambda tracking frame.
+     * @param tokens Token stream positioned on the first token inside `{`.
+     * @return Next non-null FSM state.
+     */
+    private fun startNullFilter(frame: Frame, tokens: KotlinTokenStream): Int {
+        if (tokens.kind != TokenKind.IDENTIFIER || tokens.isBacktickIdentifier)
+            return NULL_REJECTED
+        frame.nullLhs = tokens.text
+        return NULL_AFTER_FIRST
+    }
+
+    /**
+     * Handles `->` (explicit parameter) or `!=`/`!==` (implicit `it`) after the first identifier.
+     *
+     * @param frame Active lambda tracking frame.
+     * @param tokens Token stream positioned after the first identifier.
+     * @return Next non-null FSM state.
+     */
+    private fun stepNullAfterFirst(frame: Frame, tokens: KotlinTokenStream): Int {
+        if (tokens.kind == TokenKind.ARROW) {
+            frame.nullParam = frame.nullLhs
+            return NULL_AFTER_ARROW
+        }
+        return expectNotEqualOp(tokens, NULL_EXPECT_RHS)
+    }
+
+    /**
+     * Reads the left-hand identifier following an explicit `param ->` arrow.
+     *
+     * @param frame Active lambda tracking frame.
+     * @param tokens Token stream positioned after `->`.
+     * @return Next non-null FSM state.
+     */
+    private fun captureNullLhs(frame: Frame, tokens: KotlinTokenStream): Int {
+        if (tokens.kind != TokenKind.IDENTIFIER || tokens.isBacktickIdentifier)
+            return NULL_REJECTED
+        frame.nullLhs = tokens.text
+        return NULL_EXPECT_OP
+    }
+
+    /**
+     * Expects `!=` or `!==` operator token and returns [nextState] on match.
+     *
+     * @param tokens Token stream positioned on an operator token.
+     * @param nextState Target FSM state on match.
+     * @return [nextState] for `!=`/`!==`, or [NULL_REJECTED] otherwise.
+     */
+    private fun expectNotEqualOp(tokens: KotlinTokenStream, nextState: Int): Int {
+        val isNotEqual = tokens.kind == TokenKind.OPERATOR &&
+            (tokens.textEquals("!=") || tokens.textEquals("!=="))
+        return if (isNotEqual)
+            nextState
+        else
+            NULL_REJECTED
+    }
+
+    /**
+     * Verifies that the right-hand operand complements [Frame.nullLhs] as `null` and [Frame.nullParam].
+     *
+     * @param frame Active lambda tracking frame.
+     * @param tokens Token stream positioned on the right-hand operand.
+     * @return [NULL_BEFORE_RBRACE] on match, or [NULL_REJECTED] otherwise.
+     */
+    private fun matchNullRhs(frame: Frame, tokens: KotlinTokenStream): Int {
+        if (tokens.kind != TokenKind.IDENTIFIER || tokens.isBacktickIdentifier)
+            return NULL_REJECTED
+        val lhs = frame.nullLhs
+        val param = frame.nullParam
+        val matches = (lhs == "null" && tokens.textEquals(param)) ||
+            (lhs == param && tokens.textEquals("null"))
+        return if (matches)
+            NULL_BEFORE_RBRACE
+        else
+            NULL_REJECTED
     }
 
     /**
@@ -155,7 +291,6 @@ internal class LambdaMethodReferenceTracker {
      *
      * @param tokens Active token stream leaving the lambda block.
      * @param collector Optional violation sink for the current file.
-     * @see [enterLambda]
      */
     fun exitLambda(tokens: KotlinTokenStream, collector: LintViolationCollector?) {
         if (depth <= 0)
@@ -171,7 +306,6 @@ internal class LambdaMethodReferenceTracker {
      *
      * @param tokens Active token stream leaving the enclosing scope.
      * @param targetDepth Depth returned by [enterLambda].
-     * @see [enterLambda]
      */
     fun restoreDepth(tokens: KotlinTokenStream, targetDepth: Int) {
         while (depth > targetDepth)
@@ -184,7 +318,6 @@ internal class LambdaMethodReferenceTracker {
      * Ensures [frames] can hold at least [required] nested lambda frames.
      *
      * @param required Minimum array capacity needed.
-     * @see [enterLambda]
      */
     private fun ensureCapacity(required: Int) {
         if (required <= frames.size)
@@ -202,7 +335,6 @@ internal class LambdaMethodReferenceTracker {
      *
      * @param frame Active lambda tracking frame.
      * @param tokens Token stream positioned on the first inner token.
-     * @see [onToken]
      */
     private fun stepStart(frame: Frame, tokens: KotlinTokenStream) {
         if (tokens.kind == TokenKind.IDENTIFIER && !tokens.isBacktickIdentifier) {
@@ -218,7 +350,6 @@ internal class LambdaMethodReferenceTracker {
      *
      * @param frame Active lambda tracking frame.
      * @param tokens Token stream positioned on the second token.
-     * @see [onToken]
      */
     private fun stepAfterFirstIdent(frame: Frame, tokens: KotlinTokenStream) {
         when (tokens.kind) {
@@ -252,7 +383,6 @@ internal class LambdaMethodReferenceTracker {
      *
      * @param frame Active lambda tracking frame.
      * @param tokens Token stream positioned after `->`.
-     * @see [onToken]
      */
     private fun stepAfterArrow(frame: Frame, tokens: KotlinTokenStream) {
         if (tokens.kind != TokenKind.IDENTIFIER || tokens.isBacktickIdentifier) {
@@ -272,7 +402,6 @@ internal class LambdaMethodReferenceTracker {
      *
      * @param frame Active lambda tracking frame.
      * @param tokens Token stream positioned on the next token.
-     * @see [onToken]
      */
     private fun stepMemberOrCallState(frame: Frame, tokens: KotlinTokenStream) {
         val kind = tokens.kind
@@ -296,7 +425,6 @@ internal class LambdaMethodReferenceTracker {
      * @param frame Active lambda tracking frame.
      * @param tokens Token stream positioned after `.`.
      * @return Next FSM state.
-     * @see [stepMemberOrCallState]
      */
     private fun readMemberName(frame: Frame, tokens: KotlinTokenStream): Int {
         if (tokens.kind != TokenKind.IDENTIFIER || tokens.isBacktickIdentifier)
@@ -310,7 +438,6 @@ internal class LambdaMethodReferenceTracker {
      *
      * @param kind Token kind immediately following the member name.
      * @return Next FSM state.
-     * @see [stepMemberOrCallState]
      */
     private fun stepAfterMemberProp(kind: TokenKind): Int =
         when (kind) {
@@ -325,7 +452,6 @@ internal class LambdaMethodReferenceTracker {
      * @param frame Active lambda tracking frame.
      * @param tokens Token stream positioned inside `fn(...)`.
      * @return Next FSM state.
-     * @see [stepMemberOrCallState]
      */
     private fun matchCallArgument(frame: Frame, tokens: KotlinTokenStream): Int {
         if (tokens.kind != TokenKind.IDENTIFIER || tokens.isBacktickIdentifier)
@@ -342,23 +468,35 @@ internal class LambdaMethodReferenceTracker {
      * @param actual Observed [TokenKind].
      * @param expected Expected [TokenKind] to keep matching.
      * @param nextState Target FSM state on match.
+     * @param rejectedState Target FSM state when [actual] does not match [expected].
      * @return Next FSM state.
-     * @see [stepMemberOrCallState]
      */
-    private fun requireKind(actual: TokenKind, expected: TokenKind, nextState: Int): Int =
+    private fun requireKind(
+        actual: TokenKind,
+        expected: TokenKind,
+        nextState: Int,
+        rejectedState: Int = STATE_REJECTED
+    ): Int =
         if (actual == expected)
             nextState
         else
-            STATE_REJECTED
+            rejectedState
 
     /**
-     * Emits a `method-reference` style violation when [frame] ended in a matched terminal state.
+     * Emits `method-reference` or `filter-not-null` style violations when [frame] matched.
      *
      * @param frame Completed lambda tracking frame.
      * @param collector Optional violation sink for the current file.
-     * @see [exitLambda]
      */
     private fun emitIfMatched(frame: Frame, collector: LintViolationCollector?) {
+        if (frame.nullState == NULL_MATCHED) {
+            collector?.addStyle(
+                "filter-not-null",
+                frame.line,
+                "Replace '.filter { it != null }' (and any following '.map { it!! }') " +
+                    "with '.filterNotNull()' or '.mapNotNull { ... }'."
+            )
+        }
         val message = when (frame.state) {
             STATE_MATCHED_PROP ->
                 "Replace lambda with a property reference (e.g. 'Type::${frame.memberName}')."

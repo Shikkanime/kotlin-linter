@@ -25,7 +25,6 @@ enum class LintOutputFormat {
          *
          * @param raw User-supplied format string (`grouped`, `flat`, `summary`, `json`, or `compact-json`).
          * @return Matching [LintOutputFormat] value.
-         * @see [CompactLintReportFormatter]
          */
         fun parse(raw: String): LintOutputFormat {
             val normalized = raw.trim()
@@ -62,7 +61,6 @@ object CompactLintReportFormatter {
          *
          * @param rule Stable rule identifier.
          * @param line One-based line number of the violation.
-         * @see [FileBucket]
          */
         fun addStaticLine(rule: String, line: Int) {
             val lines = staticLinesByRule.getOrPut(rule) { ArrayList(4) }
@@ -77,7 +75,6 @@ object CompactLintReportFormatter {
          * @param rule Stable rule identifier.
          * @param detail Concise violation detail text.
          * @param report Optional complexity report for `--explain` rendering.
-         * @see [FileBucket]
          */
         fun addDynamic(
             line: Int,
@@ -110,6 +107,11 @@ object CompactLintReportFormatter {
         "expression-body-newline",
         "explicit-return-type",
         "redundant-unit-return-type",
+        "indentation",
+        "immutable-val-getter",
+        "mergeable-if-return",
+        "consecutive-filter",
+        "filter-not-null",
         "if-else-layout",
         "if-else-braces",
         "accessor-newline",
@@ -127,7 +129,7 @@ object CompactLintReportFormatter {
         "line-length" to "code line exceeds max length",
         "unused-import" to "remove unused or duplicate import",
         "unused-function" to "remove unreferenced function",
-        "kdoc" to "add missing KDoc tags or remove KDoc from properties",
+        "kdoc" to "add missing KDoc tags, remove KDoc from properties, and remove @see tags",
         "constant-order" to "move constants/companion to start of class",
         "nested-class-order" to "move nested classes to start of class",
         "if-else-layout" to "place if and else branches on separate lines",
@@ -139,6 +141,11 @@ object CompactLintReportFormatter {
         "condition-operands" to "max 3 boolean operands in if/while; 1 per line past 3",
         "method-reference" to "use a callable/method reference instead of a lambda",
         "chained-call-newline" to "break chained calls after the first onto new lines",
+        "indentation" to "indent with 4-space multiples and align block bodies and closing braces",
+        "immutable-val-getter" to "replace get() depending only on immutable vals with a property initializer",
+        "mergeable-if-return" to "merge consecutive if statements with identical returns",
+        "consecutive-filter" to "merge consecutive .filter calls into a single predicate",
+        "filter-not-null" to "replace .filter { it != null } / .map { it!! } with filterNotNull() or mapNotNull",
         "missing-package" to "declare a package header",
         "forbidden-path-prefix" to "omit forbidden package prefix directory from path",
         "dto-nullable-default" to "remove '= null' default on nullable DTO property",
@@ -157,7 +164,6 @@ object CompactLintReportFormatter {
      * @param summary Complete lint summary produced by the engine.
      * @param rawFilters Raw `--rules` CLI arguments (comma-separated or repeated).
      * @return Original [summary] when filters are empty, or a filtered [LintSummary].
-     * @see [LintSummary]
      */
     fun filterSummaryByRules(summary: LintSummary, rawFilters: List<String>): LintSummary {
         val filters = rawFilters.flatMap { raw -> raw.split(',') }
@@ -231,7 +237,6 @@ object CompactLintReportFormatter {
      * @param explain When true, prints cognitive complexity increment breakdowns.
      * @param maxFiles Maximum number of affected files to print (`0` for unlimited).
      * @return Compact grouped multi-line text report.
-     * @see [LintOutputFormat.GROUPED]
      */
     fun formatGroupedText(
         summary: LintSummary,
@@ -264,7 +269,6 @@ object CompactLintReportFormatter {
      * @param maxComplexity Configured maximum cognitive complexity threshold.
      * @param maxFiles Maximum number of top files to list (`0` for unlimited).
      * @return Compact summary report.
-     * @see [LintOutputFormat.SUMMARY]
      */
     fun formatSummaryText(
         summary: LintSummary,
@@ -307,7 +311,6 @@ object CompactLintReportFormatter {
      * @param maxLength Configured maximum code characters per line.
      * @param maxFiles Maximum number of affected files to include (`0` for unlimited).
      * @return Minified single-line JSON string.
-     * @see [LintOutputFormat.COMPACT_JSON]
      */
     fun formatCompactJson(
         summary: LintSummary,
@@ -335,7 +338,6 @@ object CompactLintReportFormatter {
      * @param filters Normalized lowercase `--rules` filter set.
      * @param aliases Category names/aliases enabling [items].
      * @return Full [items] list on match, or empty list otherwise.
-     * @see [filterSummaryByRules]
      */
     private fun <T> filterCategory(
         items: List<T>,
@@ -357,7 +359,6 @@ object CompactLintReportFormatter {
      * @param ruleSelector Extracts the rule ID from each item.
      * @param categoryAliases Category names enabling every item in [items].
      * @return Matching items from [items].
-     * @see [filterSummaryByRules]
      */
     private fun <T> filterNamedViolations(
         items: List<T>,
@@ -383,7 +384,6 @@ object CompactLintReportFormatter {
      * @param maxComplexity Configured maximum cognitive complexity threshold.
      * @param maxLength Configured maximum line length threshold.
      * @return Populated [AggregatedReport] ready for rendering.
-     * @see [formatGroupedText]
      */
     private fun buildAggregatedReport(
         summary: LintSummary,
@@ -421,7 +421,6 @@ object CompactLintReportFormatter {
      * @param reports All analyzed function reports.
      * @param maxComplexity Configured maximum cognitive complexity threshold.
      * @return Count of over-threshold complexity violations added.
-     * @see [buildAggregatedReport]
      */
     private fun collectComplexity(
         byFile: TreeMap<String, FileBucket>,
@@ -454,7 +453,6 @@ object CompactLintReportFormatter {
      * @param violations All detected line-length violations.
      * @param maxLength Configured maximum line length threshold.
      * @return Number of violations recorded.
-     * @see [buildAggregatedReport]
      */
     private fun collectLineLength(
         byFile: TreeMap<String, FileBucket>,
@@ -481,7 +479,6 @@ object CompactLintReportFormatter {
      * @param countsByRule Cumulative violation counts keyed by rule ID.
      * @param violations All detected unused-import violations.
      * @return Number of violations recorded.
-     * @see [buildAggregatedReport]
      */
     private fun collectUnusedImports(
         byFile: TreeMap<String, FileBucket>,
@@ -503,7 +500,6 @@ object CompactLintReportFormatter {
      * @param countsByRule Cumulative violation counts keyed by rule ID.
      * @param violations All detected unused-function violations.
      * @return Number of violations recorded.
-     * @see [buildAggregatedReport]
      */
     private fun collectUnusedFunctions(
         byFile: TreeMap<String, FileBucket>,
@@ -529,7 +525,6 @@ object CompactLintReportFormatter {
      * @param countsByRule Cumulative violation counts keyed by rule ID.
      * @param violations All detected KDoc violations.
      * @return Number of violations recorded.
-     * @see [compressKDocItem]
      */
     private fun collectKDoc(
         byFile: TreeMap<String, FileBucket>,
@@ -550,12 +545,12 @@ object CompactLintReportFormatter {
      *
      * @param item Raw missing/forbidden KDoc tag message.
      * @return Concise KDoc issue description.
-     * @see [collectKDoc]
      */
     private fun compressKDocItem(item: String): String =
         when {
             item.startsWith("missing ") -> item.removePrefix("missing ")
             item.startsWith("KDoc is ") -> item.removePrefix("KDoc is ")
+            item == "forbidden @see tag" -> "forbidden @see"
             else -> item
         }
 
@@ -566,7 +561,6 @@ object CompactLintReportFormatter {
      * @param countsByRule Cumulative violation counts keyed by rule ID.
      * @param violations All detected constant-order violations.
      * @return Number of violations recorded.
-     * @see [buildAggregatedReport]
      */
     private fun collectConstantOrder(
         byFile: TreeMap<String, FileBucket>,
@@ -592,7 +586,6 @@ object CompactLintReportFormatter {
      * @param countsByRule Cumulative violation counts keyed by rule ID.
      * @param violations All detected nested-class-order violations.
      * @return Number of violations recorded.
-     * @see [buildAggregatedReport]
      */
     private fun collectNestedOrder(
         byFile: TreeMap<String, FileBucket>,
@@ -618,7 +611,6 @@ object CompactLintReportFormatter {
      * @param countsByRule Cumulative violation counts keyed by rule ID.
      * @param violations All detected style violations.
      * @return Number of violations recorded.
-     * @see [STATIC_LINE_RULES]
      */
     private fun collectStyle(
         byFile: TreeMap<String, FileBucket>,
@@ -650,7 +642,6 @@ object CompactLintReportFormatter {
      * @param customLegends Map recording remediation messages for user-configured `forbid(...)` rules.
      * @param violations All detected convention violations.
      * @return Number of violations recorded.
-     * @see [DYNAMIC_CONVENTION_RULES]
      */
     private fun collectConventions(
         byFile: TreeMap<String, FileBucket>,
@@ -679,7 +670,6 @@ object CompactLintReportFormatter {
      *
      * @param message Violation message text.
      * @return Quoted substring without surrounding quotes, or null.
-     * @see [collectStyle]
      */
     private fun extractSingleQuoted(message: String): String? {
         val first = message.indexOf('\'')
@@ -699,7 +689,6 @@ object CompactLintReportFormatter {
      * @param maxComplexity Configured complexity threshold.
      * @param showAll Whether to emit non-violating function complexities.
      * @param explain Whether to append increment explanations.
-     * @see [formatGroupedText]
      */
     private fun appendCleanComplexityDetails(
         builder: StringBuilder,
@@ -728,7 +717,6 @@ object CompactLintReportFormatter {
      * @param builder Output text buffer.
      * @param summary Original lint summary metadata.
      * @param aggregated Aggregated violation buckets and rule counts.
-     * @see [formatGroupedText]
      */
     private fun appendGroupedSummaryLine(
         builder: StringBuilder,
@@ -757,7 +745,6 @@ object CompactLintReportFormatter {
      * @param aggregated Aggregated violation buckets.
      * @param explain Whether to include complexity increment explanations.
      * @param maxFiles Maximum file sections to include (`0` for unlimited).
-     * @see [formatGroupedText]
      */
     private fun appendGroupedFileSections(
         builder: StringBuilder,
@@ -787,7 +774,6 @@ object CompactLintReportFormatter {
      * @param builder Output text buffer.
      * @param bucket File-scoped violations container.
      * @param explain Whether to emit complexity increment breakdowns.
-     * @see [appendGroupedFileSections]
      */
     private fun appendFileBucketLines(
         builder: StringBuilder,
@@ -816,7 +802,6 @@ object CompactLintReportFormatter {
      *
      * @param builder Output text buffer.
      * @param rawLines Unsorted line numbers for one static rule in one file.
-     * @see [appendFileBucketLines]
      */
     private fun appendFormattedLineList(builder: StringBuilder, rawLines: List<Int>) {
         val sorted = rawLines.distinct()
@@ -834,7 +819,6 @@ object CompactLintReportFormatter {
      *
      * @param builder Output text buffer.
      * @param aggregated Aggregated violation buckets and rule counts.
-     * @see [RULE_LEGENDS]
      */
     private fun appendRulesLegend(builder: StringBuilder, aggregated: AggregatedReport) {
         val sortedRules = aggregated.countsByRule.keys.sorted()
@@ -853,7 +837,6 @@ object CompactLintReportFormatter {
      * @param rule Stable rule identifier.
      * @param customLegends Custom remediation strings collected from `conventions.forbid(...)`.
      * @return Concise legend string, or null if none is registered.
-     * @see [RULE_LEGENDS]
      */
     private fun legendForRule(rule: String, customLegends: Map<String, String>): String? =
         RULE_LEGENDS[rule] ?: customLegends[rule]
@@ -863,7 +846,6 @@ object CompactLintReportFormatter {
      *
      * @param countsByRule Cumulative violation counts keyed by rule ID.
      * @return Sorted list of rule-to-count entries.
-     * @see [appendGroupedSummaryLine]
      */
     private fun sortedRuleCounts(countsByRule: Map<String, Int>): List<Map.Entry<String, Int>> =
         countsByRule.entries.sortedWith(
@@ -877,7 +859,6 @@ object CompactLintReportFormatter {
      * @param entries Ordered entries to display.
      * @param maxFiles Upper bound on items (`0` for unlimited).
      * @return Full or prefix sublist of [entries].
-     * @see [formatSummaryText]
      */
     private fun <T> limitEntries(entries: List<T>, maxFiles: Int): List<T> =
         if (maxFiles > 0 && entries.size > maxFiles)
@@ -890,7 +871,6 @@ object CompactLintReportFormatter {
      *
      * @param builder Output JSON buffer.
      * @param countsByRule Cumulative violation counts keyed by rule ID.
-     * @see [formatCompactJson]
      */
     private fun appendCompactCountsJson(builder: StringBuilder, countsByRule: Map<String, Int>) {
         builder.append(",\"counts\":{")
@@ -912,7 +892,6 @@ object CompactLintReportFormatter {
      * @param builder Output JSON buffer.
      * @param byFile Map from file display path to [FileBucket].
      * @param maxFiles Maximum affected files to include (`0` for unlimited).
-     * @see [formatCompactJson]
      */
     private fun appendCompactByFileJson(
         builder: StringBuilder,
@@ -939,7 +918,6 @@ object CompactLintReportFormatter {
      *
      * @param builder Output JSON buffer.
      * @param bucket File-scoped violations container.
-     * @see [appendCompactByFileJson]
      */
     private fun appendBucketJson(builder: StringBuilder, bucket: FileBucket) {
         val dynamicByRule = LinkedHashMap<String, ArrayList<DynamicEntry>>()
@@ -979,7 +957,6 @@ object CompactLintReportFormatter {
      *
      * @param builder Output JSON buffer.
      * @param rawLines Line numbers for one static rule in one file.
-     * @see [appendBucketJson]
      */
     private fun appendIntArrayJson(builder: StringBuilder, rawLines: List<Int>) {
         val sorted = rawLines.distinct()
@@ -998,7 +975,6 @@ object CompactLintReportFormatter {
      *
      * @param builder Output JSON buffer.
      * @param entries Ordered dynamic entries sharing a rule ID.
-     * @see [appendBucketJson]
      */
     private fun appendDynamicArrayJson(builder: StringBuilder, entries: List<DynamicEntry>) {
         builder.append('[')
@@ -1020,7 +996,6 @@ object CompactLintReportFormatter {
      *
      * @param builder Output JSON buffer.
      * @param aggregated Aggregated report metadata.
-     * @see [formatCompactJson]
      */
     private fun appendCompactRulesJson(builder: StringBuilder, aggregated: AggregatedReport) {
         builder.append(",\"rules\":{")

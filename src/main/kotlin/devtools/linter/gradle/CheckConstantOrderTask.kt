@@ -56,8 +56,6 @@ abstract class CheckConstantOrderTask : DefaultTask() {
 
     /**
      * Scans Kotlin classes and objects to verify constants are declared at the start of the container.
-     *
-     * @see [KotlinLinterEngine]
      */
     @TaskAction
     fun runCheck() {

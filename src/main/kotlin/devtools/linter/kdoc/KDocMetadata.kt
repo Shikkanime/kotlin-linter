@@ -7,8 +7,7 @@ internal data class KDocOptions(
     val includePrivate: Boolean = true,
     val requireReturn: Boolean = true,
     val requireReturnForUnit: Boolean = false,
-    val requireSee: Boolean = true,
-    val requireSeeMarkdownLink: Boolean = true,
+    val forbidSee: Boolean = true,
     val forbidOnProperties: Boolean = true
 )
 
@@ -16,6 +15,7 @@ internal class KDocBuffer {
     companion object {
         private const val MAX_LINE_CAPTURE: Int = 256
         val MISSING_KDOC: List<String> = listOf("missing KDoc")
+        val FORBIDDEN_SEE_TAG: List<String> = listOf("forbidden @see tag")
         val FORBIDDEN_PROPERTY_KDOC: List<String> = listOf("KDoc is forbidden on property")
         val FORBIDDEN_ENUM_ENTRY_KDOC: List<String> = listOf("KDoc is forbidden on enum entry")
         val FORBIDDEN_CONSTRUCTOR_PROPERTY_KDOC: List<String> = listOf(
@@ -42,16 +42,8 @@ internal class KDocBuffer {
     var hasSee: Boolean = false
         private set
 
-    var hasSeeMarkdownLink: Boolean = false
-        private set
-
-    var hasInvalidSee: Boolean = false
-        private set
-
     /**
      * Resets the buffer between files when reused via a thread-local pool.
-     *
-     * @see [KDocBuffer]
      */
     fun resetForNewFile() {
         present = false
@@ -59,8 +51,6 @@ internal class KDocBuffer {
         hasSummary = false
         hasReturn = false
         hasSee = false
-        hasSeeMarkdownLink = false
-        hasInvalidSee = false
         seenAnyTag = false
         documentedParams.clear()
         lineScratch.setLength(0)
@@ -70,7 +60,6 @@ internal class KDocBuffer {
      * Resets the buffer before streaming a new KDoc block comment attached to [tokenIndex].
      *
      * @param tokenIndex Monotonic index of the token immediately following this KDoc comment.
-     * @see [KDocBuffer]
      */
     fun beginKDoc(tokenIndex: Int) {
         present = true
@@ -78,8 +67,6 @@ internal class KDocBuffer {
         hasSummary = false
         hasReturn = false
         hasSee = false
-        hasSeeMarkdownLink = false
-        hasInvalidSee = false
         seenAnyTag = false
         documentedParams.clear()
         lineScratch.setLength(0)
@@ -90,7 +77,6 @@ internal class KDocBuffer {
      *
      * @param tokenIndex Monotonic index of the first token of a declaration.
      * @return True when the last captured KDoc belongs to [tokenIndex].
-     * @see [beginKDoc]
      */
     fun isAttachedTo(tokenIndex: Int): Boolean =
         present && attachedTokenIndex == tokenIndex
@@ -99,7 +85,6 @@ internal class KDocBuffer {
      * Appends one character belonging to the current KDoc line.
      *
      * @param ch Character inside the KDoc block.
-     * @see [flushLine]
      */
     fun appendChar(ch: Char) {
         if (lineScratch.length < MAX_LINE_CAPTURE)
@@ -108,8 +93,6 @@ internal class KDocBuffer {
 
     /**
      * Inspects the accumulated KDoc line for summary text or `@param` / `@return` / `@see` tags.
-     *
-     * @see [validate]
      */
     fun flushLine() {
         if (lineScratch.isEmpty())
@@ -128,7 +111,6 @@ internal class KDocBuffer {
      * @param options Active KDoc rule options.
      * @param isUnitReturn True when the function returns `Unit` (implicitly or explicitly).
      * @return [KDocViolation] describing missing sections, or null when the KDoc is complete.
-     * @see [KDocViolation]
      */
     fun validate(
         path: String,
@@ -161,7 +143,6 @@ internal class KDocBuffer {
      * @param options Active KDoc rule options.
      * @param isUnitReturn True when the function returns `Unit`.
      * @return True when a missing `@return` tag should be reported.
-     * @see [validate]
      */
     private fun shouldRequireReturn(options: KDocOptions, isUnitReturn: Boolean): Boolean =
         options.requireReturn && (!isUnitReturn || options.requireReturnForUnit)
@@ -172,18 +153,13 @@ internal class KDocBuffer {
      * @param options Active KDoc rule options.
      * @param existing Lazily created list of missing KDoc section descriptions.
      * @return Updated list of missing KDoc descriptions, or [existing] when satisfied.
-     * @see [parseSeeTag]
      */
     private fun checkSeeRequirement(
         options: KDocOptions,
         existing: ArrayList<String>?
     ): ArrayList<String>? {
-        if (!options.requireSee)
-            return existing
-        if (!hasSee)
-            return appendMissing(existing, "missing @see")
-        if (options.requireSeeMarkdownLink && (!hasSeeMarkdownLink || hasInvalidSee))
-            return appendMissing(existing, "@see must use markdown link [Target]")
+        if (options.forbidSee && hasSee)
+            return appendMissing(existing, "forbidden @see tag")
         return existing
     }
 
@@ -193,7 +169,6 @@ internal class KDocBuffer {
      * @param existing Existing violation list, or null before the first violation.
      * @param message Description of the missing KDoc section.
      * @return Non-null list containing [message].
-     * @see [validate]
      */
     private fun appendMissing(existing: ArrayList<String>?, message: String): ArrayList<String> {
         val list = existing ?: ArrayList(4)
@@ -203,8 +178,6 @@ internal class KDocBuffer {
 
     /**
      * Processes one trimmed KDoc line for summary prose or block tags.
-     *
-     * @see [parseTag]
      */
     private fun inspectAccumulatedLine() {
         val start = skipDecorators(lineScratch)
@@ -226,7 +199,6 @@ internal class KDocBuffer {
      *
      * @param tagStart Index right after `@`.
      * @param end Exclusive end index of the trimmed line.
-     * @see [captureParamName]
      */
     private fun parseTag(tagStart: Int, end: Int) {
         var tagEnd = tagStart
@@ -245,38 +217,9 @@ internal class KDocBuffer {
             }
             3 -> {
                 if (matchesAt(tagStart, "see"))
-                    parseSeeTag(tagEnd, end)
+                    hasSee = true
             }
         }
-    }
-
-    /**
-     * Parses a `@see` tag line and validates whether it uses a markdown link (`[Target]`).
-     *
-     * @param afterTag Index immediately after `see`.
-     * @param end Exclusive end index of the trimmed line.
-     * @see [checkSeeRequirement]
-     */
-    private fun parseSeeTag(afterTag: Int, end: Int) {
-        hasSee = true
-        var index = afterTag
-        while (index < end && lineScratch[index].isWhitespace())
-            index++
-        if (index >= end || lineScratch[index] != '[') {
-            hasInvalidSee = true
-            return
-        }
-        index++
-        var hasContent = false
-        while (index < end && lineScratch[index] != ']') {
-            if (!lineScratch[index].isWhitespace())
-                hasContent = true
-            index++
-        }
-        if (index < end && lineScratch[index] == ']' && hasContent)
-            hasSeeMarkdownLink = true
-        else
-            hasInvalidSee = true
     }
 
     /**
@@ -284,7 +227,6 @@ internal class KDocBuffer {
      *
      * @param afterTag Index immediately after `param`.
      * @param end Exclusive end index of the trimmed line.
-     * @see [parseTag]
      */
     private fun captureParamName(afterTag: Int, end: Int) {
         var index = afterTag
@@ -304,7 +246,6 @@ internal class KDocBuffer {
      *
      * @param text Captured KDoc line buffer.
      * @return Index of the first content character.
-     * @see [inspectAccumulatedLine]
      */
     private fun skipDecorators(text: StringBuilder): Int {
         var index = 0
@@ -324,7 +265,6 @@ internal class KDocBuffer {
      * @param text Captured KDoc line buffer.
      * @param start Inclusive content start index.
      * @return Exclusive trimmed end index.
-     * @see [inspectAccumulatedLine]
      */
     private fun trimTrailingWhitespace(text: StringBuilder, start: Int): Int {
         var end = text.length
@@ -339,7 +279,6 @@ internal class KDocBuffer {
      * @param offset Inclusive start index in [lineScratch].
      * @param expected Expected lowercase tag keyword.
      * @return True when [expected] matches at [offset].
-     * @see [parseTag]
      */
     private fun matchesAt(offset: Int, expected: String): Boolean {
         for (i in expected.indices) {
@@ -354,7 +293,6 @@ internal class KDocBuffer {
      *
      * @param ch Character to test.
      * @return True when [ch] is a letter, digit, or underscore.
-     * @see [captureParamName]
      */
     private fun isParamNameChar(ch: Char): Boolean =
         ch.isLetterOrDigit() || ch == '_'

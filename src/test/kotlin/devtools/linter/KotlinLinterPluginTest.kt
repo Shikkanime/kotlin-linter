@@ -64,7 +64,6 @@ class KotlinLinterPluginTest {
              *
              * @param x Value to classify.
              * @return Classification label.
-             * @see [main]
              */
             fun clean(x: Int): String =
                 if (x > 0)
@@ -74,8 +73,6 @@ class KotlinLinterPluginTest {
 
             /**
              * Application entrypoint.
-             *
-             * @see [clean]
              */
             fun main() {
                 println(clean(1))
@@ -374,7 +371,6 @@ class KotlinLinterPluginTest {
                      *
                      * @param items Input strings.
                      * @return Lengths list.
-                     * @see [Alpha]
                      */
                     fun compute(items: List<String>): List<Int> =
                         items.map { it.length }
@@ -392,7 +388,6 @@ class KotlinLinterPluginTest {
                      *
                      * @param items Input strings.
                      * @return Filtered list.
-                     * @see [Beta]
                      */
                     fun inspect(items: List<String>): List<Int> =
                         items.map { it.length }
@@ -400,8 +395,6 @@ class KotlinLinterPluginTest {
 
                 /**
                  * Exercises Alpha and Beta entrypoints.
-                 *
-                 * @see [Alpha]
                  */
                 fun main() {
                     Alpha()
@@ -419,7 +412,7 @@ class KotlinLinterPluginTest {
             .build()
         assertTrue(groupedResult.output.contains("SUMMARY: 2 violation(s) in 2/4 file(s)"))
         assertTrue(groupedResult.output.contains("src/main/kotlin/Alpha.kt"))
-        assertTrue(groupedResult.output.contains("L12 method-reference: Type::length"))
+        assertTrue(groupedResult.output.contains("L11 method-reference: Type::length"))
 
         val summaryResult = GradleRunner.create()
             .withProjectDir(projectDir.toFile())
@@ -437,7 +430,7 @@ class KotlinLinterPluginTest {
             .build()
         val compactTrimmed = compactJsonResult.output.trim()
         assertTrue(compactTrimmed.startsWith("{\"analyzedFiles\":4"))
-        assertTrue(compactJsonResult.output.contains("\"method-reference\":[[12,\"Type::length\"]]"))
+        assertTrue(compactJsonResult.output.contains("\"method-reference\":[[11,\"Type::length\"]]"))
 
         val flatResult = GradleRunner.create()
             .withProjectDir(projectDir.toFile())
@@ -468,8 +461,6 @@ class KotlinLinterPluginTest {
 
                 /**
                  * Application entrypoint.
-                 *
-                 * @see [MainKt]
                  */
                 fun main() {
                     println("ok")

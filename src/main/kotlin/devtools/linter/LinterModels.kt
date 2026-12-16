@@ -8,9 +8,8 @@ data class Increment(
     val base: Int,
     val nesting: Int
 ) {
-    val total: Int
-        get() =
-            base + nesting
+    val total: Int =
+        base + nesting
 }
 
 data class FunctionReport(

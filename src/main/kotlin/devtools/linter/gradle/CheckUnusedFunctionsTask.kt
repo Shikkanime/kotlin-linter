@@ -69,8 +69,6 @@ abstract class CheckUnusedFunctionsTask : DefaultTask() {
 
     /**
      * Scans matching Kotlin files for unreferenced functions.
-     *
-     * @see [KotlinLinterEngine]
      */
     @TaskAction
     fun runCheck() {

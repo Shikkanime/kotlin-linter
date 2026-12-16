@@ -548,4 +548,241 @@ class StyleRulesTest {
             pairs
         )
     }
+
+    @Test
+    @DisplayName("enforces 4-space indentation and block/brace alignment")
+    fun `enforces 4-space indentation and block and brace alignment`() {
+        val dir = workspaceDir.resolve("indentation")
+            .createDirectories()
+        val tab = "\t"
+        dir.resolve("IndentSamples.kt")
+            .writeText(
+                listOf(
+                    "package demo",
+                    "",
+                    "class IndentSamples {",
+                    "  val twoSpaces: Int = 1",
+                    "${tab}val tabbed: Int = 2",
+                    "    fun validHeader(",
+                    "        x: Int",
+                    "    ) {",
+                    "        val inner = listOf(x)",
+                    "            .let {",
+                    "            val copy = it",
+                    "                println(copy)",
+                    "            }",
+                    "        if (x > 0) {",
+                    "            val positive = x",
+                    "            println(positive)",
+                    "          }",
+                    "    }",
+                    "}"
+                )
+                    .joinToString("\n")
+            )
+
+        val summary = KotlinLinterEngine.lintPaths(
+            roots = listOf(dir),
+            baseDirectory = dir,
+            request = LintRequest.none()
+                .copy(
+                    styleEnabled = true,
+                    styleChainedCallNewLine = false
+                )
+        )
+
+        assertEquals(
+            listOf(
+                4 to "indentation",
+                5 to "indentation",
+                11 to "indentation",
+                17 to "indentation"
+            ),
+            summary.styleViolations.map { it.line to it.rule }
+        )
+    }
+
+    @Test
+    @DisplayName("flags getters depending only on immutable vals while skipping var and Serializable")
+    fun `flags getters depending only on immutable vals while skipping var and Serializable`() {
+        val dir = workspaceDir.resolve("immutable-getter")
+            .createDirectories()
+        dir.resolve("PageSamples.kt")
+            .writeText(
+                """
+                package demo
+
+                interface Contract {
+                    val page: Int
+                    val nextPage: Int
+                        get() =
+                            page + 1
+                }
+
+                @Serializable
+                data class SerializablePage(val page: Int, val size: Int) {
+                    val offset: Long
+                        get() =
+                            (page - 1L) * size
+                }
+
+                data class Page(
+                    val page: Int,
+                    val size: Int,
+                    val totalElements: Long,
+                    var cursor: Int
+                ) {
+                    val totalPages: Int
+                        get() =
+                            if (totalElements == 0L)
+                                0
+                            else
+                                ((totalElements + size - 1) / size).toInt()
+
+                    val hasNext: Boolean
+                        get() =
+                            page < totalPages
+
+                    val nextCursor: Int
+                        get() =
+                            cursor + 1
+
+                    val formatted: String
+                        get() =
+                            computeLabel(page)
+                }
+                """.trimIndent()
+            )
+
+        val summary = KotlinLinterEngine.lintPaths(
+            roots = listOf(dir),
+            baseDirectory = dir,
+            request = LintRequest.none()
+                .copy(styleEnabled = true)
+        )
+
+        assertEquals(
+            listOf(
+                24 to "immutable-val-getter",
+                31 to "immutable-val-getter"
+            ),
+            summary.styleViolations.map { it.line to it.rule }
+        )
+    }
+
+    @Test
+    @DisplayName("flags mergeable consecutive if-return guards within operand budget")
+    fun `flags mergeable consecutive if-return guards within operand budget`() {
+        val dir = workspaceDir.resolve("merge-guards")
+            .createDirectories()
+        dir.resolve("GuardSamples.kt")
+            .writeText(
+                """
+                package demo
+
+                class GuardSamples {
+                    fun mergeableUnit(a: Boolean, b: Boolean, c: Boolean) {
+                        if (a || b)
+                            return
+                        if (!c)
+                            return
+                        println("ok")
+                    }
+
+                    fun mergeableBracedFalse(a: Boolean, b: Boolean): Boolean {
+                        if (a) {
+                            return false
+                        }
+                        if (b) {
+                            return false
+                        }
+                        return true
+                    }
+
+                    fun exceedsOperandBudget(a: Boolean, b: Boolean, c: Boolean, d: Boolean) {
+                        if (a && b)
+                            return
+                        if (c && d)
+                            return
+                        println("ok")
+                    }
+
+                    fun differentReturns(a: Boolean, b: Boolean): Boolean {
+                        if (a)
+                            return false
+                        if (b)
+                            return true
+                        return false
+                    }
+                }
+                """.trimIndent()
+            )
+
+        val summary = KotlinLinterEngine.lintPaths(
+            roots = listOf(dir),
+            baseDirectory = dir,
+            request = LintRequest.none()
+                .copy(
+                    styleEnabled = true,
+                    styleIfElseBraces = false
+                )
+        )
+
+        assertEquals(
+            listOf(
+                7 to "mergeable-if-return",
+                16 to "mergeable-if-return"
+            ),
+            summary.styleViolations.map { it.line to it.rule }
+        )
+    }
+
+    @Test
+    @DisplayName("flags consecutive filter calls and redundant non-null filter lambdas")
+    fun `flags consecutive filter calls and redundant non-null filter lambdas`() {
+        val dir = workspaceDir.resolve("filter-chains")
+            .createDirectories()
+        dir.resolve("FilterSamples.kt")
+            .writeText(
+                """
+                package demo
+
+                class FilterSamples {
+                    fun badChains(items: List<String?>, flags: List<Int>): List<String> {
+                        val cleaned = items.filter { it != null }
+                            .map { it!! }
+                        val explicit = items.filter { entry -> null !== entry }
+                            .map { it!! }
+                        val repeated = flags.filter { it > 0 }
+                            .filter { it < 10 }
+                        val separated = flags.filter { it > 0 }
+                            .map { it * 2 }
+                            .filter { it < 20 }
+                        val nullsOnly = items.filter { it == null }
+                        println(separated.size + nullsOnly.size + explicit.size + repeated.size)
+                        return cleaned
+                    }
+                }
+                """.trimIndent()
+            )
+
+        val summary = KotlinLinterEngine.lintPaths(
+            roots = listOf(dir),
+            baseDirectory = dir,
+            request = LintRequest.none()
+                .copy(
+                    styleEnabled = true,
+                    styleChainedCallNewLine = false
+                )
+        )
+
+        assertEquals(
+            listOf(
+                5 to "filter-not-null",
+                7 to "filter-not-null",
+                10 to "consecutive-filter"
+            ),
+            summary.styleViolations.map { it.line to it.rule }
+        )
+    }
 }

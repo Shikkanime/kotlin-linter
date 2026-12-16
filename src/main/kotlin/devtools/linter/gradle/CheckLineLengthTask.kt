@@ -74,8 +74,6 @@ abstract class CheckLineLengthTask : DefaultTask() {
 
     /**
      * Checks all matching source files for code lines exceeding the configured limit.
-     *
-     * @see [devtools.linter.linelength.LineLengthRule]
      */
     @TaskAction
     fun runCheck() {

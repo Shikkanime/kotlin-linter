@@ -53,7 +53,6 @@ class KotlinLinterBenchmarkTest {
                          * @param x Value to check.
                          * @param flag Control flag.
                          * @return Result value.
-                         * @see [Warm$index]
                          */
                         fun work(x: Int, flag: Boolean): Int =
                             if (x > 0 && flag)
@@ -113,17 +112,17 @@ class KotlinLinterBenchmarkTest {
         val functionCount = 16_000
         Files.newBufferedWriter(hugeFile, StandardCharsets.UTF_8)
             .use { writer ->
-            writer.write("package huge\n\n")
-            for (index in 0 until functionCount) {
-                writer.write("fun fn$index(a: Int, b: Boolean): Int {\n")
-                writer.write("    if (a > 0 && b)\n")
-                writer.write("        return a + 1\n")
-                writer.write("    return 0\n")
-                writer.write("}\n")
-                writer.write("// padding comment for realistic file size line #$index 0123456789abcdef0123456789abcdef\n")
+                writer.write("package huge\n\n")
+                for (index in 0 until functionCount) {
+                    writer.write("fun fn$index(a: Int, b: Boolean): Int {\n")
+                    writer.write("    if (a > 0 && b)\n")
+                    writer.write("        return a + 1\n")
+                    writer.write("    return 0\n")
+                    writer.write("}\n")
+                    writer.write("// padding comment for realistic file size line #$index 0123456789abcdef0123456789abcdef\n")
+                }
+                writer.write("val deliberateLongLine = \"${"x".repeat(120)}\"\n")
             }
-            writer.write("val deliberateLongLine = \"${"x".repeat(120)}\"\n")
-        }
 
         val sizeBytes = hugeFile.fileSize()
         assertTrue(sizeBytes > 2_600_000L, "Expected file > 2.5 MB, got $sizeBytes bytes")

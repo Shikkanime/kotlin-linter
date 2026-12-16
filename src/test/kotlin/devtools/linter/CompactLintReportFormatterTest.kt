@@ -40,7 +40,7 @@ class CompactLintReportFormatterTest {
                 UnusedFunctionViolation("src/Beta.kt", "Beta.deadHelper", 40, "private")
             ),
             kdocViolations = listOf(
-                KDocViolation("src/Alpha.kt", "Alpha.run", 8, listOf("missing @param x", "missing @see")),
+                KDocViolation("src/Alpha.kt", "Alpha.run", 8, listOf("missing @param x", "forbidden @see tag")),
                 KDocViolation("src/Beta.kt", "Beta.flag", 4, listOf("KDoc is forbidden on property"))
             ),
             constantOrderViolations = listOf(
@@ -146,7 +146,7 @@ class CompactLintReportFormatterTest {
         assertTrue(grouped.contains("SUMMARY: 13 violation(s) in 3/12 file(s) (14 ms)"))
         assertTrue(grouped.contains("src/Alpha.kt\n  chained-call-newline: L20, 25"))
         assertTrue(grouped.contains("L3 unused-import: java.util.UUID"))
-        assertTrue(grouped.contains("L8 kdoc: @param x, @see"))
+        assertTrue(grouped.contains("L8 kdoc: @param x, forbidden @see"))
         assertTrue(grouped.contains("L19 line-length: 125/110 chars"))
         assertTrue(grouped.contains("L28 method-reference: Item::id"))
         assertTrue(grouped.contains("L4 kdoc: forbidden on property"))

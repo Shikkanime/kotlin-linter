@@ -21,7 +21,6 @@ object LintReportFormatter {
      * @param showAll When true, includes functions within [maxComplexity] as well as violations.
      * @param explain When true, prints line-by-line complexity increments.
      * @return Rendered multi-line text report.
-     * @see [FunctionReport]
      */
     fun formatComplexityText(
         reports: List<FunctionReport>,
@@ -65,7 +64,6 @@ object LintReportFormatter {
      * @param maxComplexity Configured maximum cognitive complexity threshold.
      * @param showAll When true, includes functions within [maxComplexity] as well as violations.
      * @return Indented JSON payload.
-     * @see [FunctionReport]
      */
     fun formatComplexityJson(
         reports: List<FunctionReport>,
@@ -96,7 +94,6 @@ object LintReportFormatter {
      * @param maxLength Configured maximum characters per code line.
      * @param countOnly When true, prints one `count path` line per file instead of individual lines.
      * @return Rendered multi-line text report.
-     * @see [LineLengthViolation]
      */
     fun formatLineLengthText(
         violations: List<LineLengthViolation>,
@@ -128,7 +125,6 @@ object LintReportFormatter {
      * @param violations All detected line length violations.
      * @param maxLength Configured maximum characters per code line.
      * @return Indented JSON payload.
-     * @see [LineLengthViolation]
      */
     fun formatLineLengthJson(
         violations: List<LineLengthViolation>,
@@ -151,7 +147,6 @@ object LintReportFormatter {
      *
      * @param violations All detected unused imports.
      * @return Rendered multi-line text report.
-     * @see [UnusedImportViolation]
      */
     fun formatUnusedImportsText(violations: List<UnusedImportViolation>): String {
         val builder = StringBuilder()
@@ -170,7 +165,6 @@ object LintReportFormatter {
      *
      * @param violations All detected unused imports.
      * @return Indented JSON payload.
-     * @see [UnusedImportViolation]
      */
     fun formatUnusedImportsJson(violations: List<UnusedImportViolation>): String {
         val affectedFiles = violations.mapTo(HashSet(), UnusedImportViolation::path).size
@@ -189,7 +183,6 @@ object LintReportFormatter {
      *
      * @param violations All detected unused functions.
      * @return Rendered multi-line text report.
-     * @see [UnusedFunctionViolation]
      */
     fun formatUnusedFunctionsText(violations: List<UnusedFunctionViolation>): String {
         val builder = StringBuilder()
@@ -212,7 +205,6 @@ object LintReportFormatter {
      *
      * @param violations All detected unused functions.
      * @return Indented JSON payload.
-     * @see [UnusedFunctionViolation]
      */
     fun formatUnusedFunctionsJson(violations: List<UnusedFunctionViolation>): String {
         val affectedFiles = violations.mapTo(HashSet(), UnusedFunctionViolation::path).size
@@ -231,7 +223,6 @@ object LintReportFormatter {
      *
      * @param violations All detected KDoc violations.
      * @return Rendered multi-line text report.
-     * @see [KDocViolation]
      */
     fun formatKDocText(violations: List<KDocViolation>): String {
         val builder = StringBuilder()
@@ -252,7 +243,6 @@ object LintReportFormatter {
      *
      * @param violations All detected KDoc violations.
      * @return Indented JSON payload.
-     * @see [KDocViolation]
      */
     fun formatKDocJson(violations: List<KDocViolation>): String {
         val affectedFiles = violations.mapTo(HashSet(), KDocViolation::path).size
@@ -271,7 +261,6 @@ object LintReportFormatter {
      *
      * @param violations All detected constant-order violations.
      * @return Rendered multi-line text report.
-     * @see [ConstantOrderViolation]
      */
     fun formatConstantOrderText(violations: List<ConstantOrderViolation>): String {
         val builder = StringBuilder()
@@ -294,7 +283,6 @@ object LintReportFormatter {
      *
      * @param violations All detected constant-order violations.
      * @return Indented JSON payload.
-     * @see [ConstantOrderViolation]
      */
     fun formatConstantOrderJson(violations: List<ConstantOrderViolation>): String {
         val affectedFiles = violations.mapTo(HashSet(), ConstantOrderViolation::path).size
@@ -313,7 +301,6 @@ object LintReportFormatter {
      *
      * @param violations All detected nested-class-order violations.
      * @return Rendered multi-line text report.
-     * @see [NestedClassOrderViolation]
      */
     fun formatNestedClassOrderText(violations: List<NestedClassOrderViolation>): String {
         val builder = StringBuilder()
@@ -336,7 +323,6 @@ object LintReportFormatter {
      *
      * @param violations All detected nested-class-order violations.
      * @return Indented JSON payload.
-     * @see [NestedClassOrderViolation]
      */
     fun formatNestedClassOrderJson(violations: List<NestedClassOrderViolation>): String {
         val affectedFiles = violations.mapTo(HashSet(), NestedClassOrderViolation::path).size
@@ -355,7 +341,6 @@ object LintReportFormatter {
      *
      * @param violations All detected style violations.
      * @return Rendered multi-line text report.
-     * @see [StyleViolation]
      */
     fun formatStyleText(violations: List<StyleViolation>): String {
         val builder = StringBuilder()
@@ -377,7 +362,6 @@ object LintReportFormatter {
      *
      * @param violations All detected style violations.
      * @return Indented JSON payload.
-     * @see [StyleViolation]
      */
     fun formatStyleJson(violations: List<StyleViolation>): String {
         val affectedFiles = violations.mapTo(HashSet(), StyleViolation::path).size
@@ -396,7 +380,6 @@ object LintReportFormatter {
      *
      * @param violations All detected convention violations.
      * @return Rendered multi-line text report.
-     * @see [ConventionViolation]
      */
     fun formatConventionsText(violations: List<ConventionViolation>): String {
         val builder = StringBuilder()
@@ -418,7 +401,6 @@ object LintReportFormatter {
      *
      * @param violations All detected convention violations.
      * @return Indented JSON payload.
-     * @see [ConventionViolation]
      */
     fun formatConventionsJson(violations: List<ConventionViolation>): String {
         val affectedFiles = violations.mapTo(HashSet(), ConventionViolation::path).size
@@ -450,7 +432,6 @@ object LintReportFormatter {
      * @param showAll When true, prints all analyzed functions for complexity.
      * @param explain When true, prints line-by-line complexity increments.
      * @return Rendered multi-section lint report.
-     * @see [LintSummary]
      */
     fun formatCombinedText(
         summary: LintSummary,
@@ -508,7 +489,6 @@ object LintReportFormatter {
      * @param maxLength Configured maximum code line length.
      * @param showAll When true, includes non-violating functions in the complexity section.
      * @return Indented JSON payload.
-     * @see [LintSummary]
      */
     fun formatCombinedJson(
         summary: LintSummary,
@@ -614,7 +594,6 @@ object LintReportFormatter {
      *
      * @param builder Output buffer receiving rendered lines.
      * @param report Function complexity report to explain.
-     * @see [formatComplexityText]
      */
     internal fun appendExplainLines(builder: StringBuilder, report: FunctionReport) {
         for (increment in report.increments) {
@@ -631,7 +610,6 @@ object LintReportFormatter {
      *
      * @param builder Output buffer receiving count rows.
      * @param violations All detected line-length violations.
-     * @see [formatLineLengthText]
      */
     private fun appendLineLengthCounts(
         builder: StringBuilder,
@@ -656,7 +634,6 @@ object LintReportFormatter {
      * @param functions Function complexity reports to serialize.
      * @param maxComplexity Configured complexity limit.
      * @param indent Base indentation prefix.
-     * @see [formatComplexityJson]
      */
     private fun appendFunctionsJson(
         builder: StringBuilder,
@@ -694,7 +671,6 @@ object LintReportFormatter {
      * @param builder Output JSON buffer.
      * @param increments Increments belonging to one function report.
      * @param indent Base indentation prefix.
-     * @see [appendFunctionsJson]
      */
     private fun appendIncrementsJson(
         builder: StringBuilder,
@@ -728,7 +704,6 @@ object LintReportFormatter {
      * @param builder Output JSON buffer.
      * @param violations Violations to serialize.
      * @param indent Base indentation prefix.
-     * @see [formatLineLengthJson]
      */
     private fun appendLineLengthViolationsJson(
         builder: StringBuilder,
@@ -761,7 +736,6 @@ object LintReportFormatter {
      * @param builder Output JSON buffer.
      * @param violations Violations to serialize.
      * @param indent Base indentation prefix.
-     * @see [formatUnusedImportsJson]
      */
     private fun appendUnusedImportsJson(
         builder: StringBuilder,
@@ -793,7 +767,6 @@ object LintReportFormatter {
      * @param builder Output JSON buffer.
      * @param violations Violations to serialize.
      * @param indent Base indentation prefix.
-     * @see [formatUnusedFunctionsJson]
      */
     private fun appendUnusedFunctionsJson(
         builder: StringBuilder,
@@ -826,7 +799,6 @@ object LintReportFormatter {
      * @param builder Output JSON buffer.
      * @param violations Violations to serialize.
      * @param indent Base indentation prefix.
-     * @see [formatKDocJson]
      */
     private fun appendKDocViolationsJson(
         builder: StringBuilder,
@@ -860,7 +832,6 @@ object LintReportFormatter {
      * @param builder Output JSON buffer.
      * @param violations Violations to serialize.
      * @param indent Base indentation prefix.
-     * @see [formatConstantOrderJson]
      */
     private fun appendConstantOrderViolationsJson(
         builder: StringBuilder,
@@ -893,7 +864,6 @@ object LintReportFormatter {
      * @param builder Output JSON buffer.
      * @param violations Violations to serialize.
      * @param indent Base indentation prefix.
-     * @see [formatNestedClassOrderJson]
      */
     private fun appendNestedClassOrderViolationsJson(
         builder: StringBuilder,
@@ -926,7 +896,6 @@ object LintReportFormatter {
      * @param builder Output JSON buffer.
      * @param violations Violations to serialize.
      * @param indent Base indentation prefix.
-     * @see [formatStyleJson]
      */
     private fun appendStyleViolationsJson(
         builder: StringBuilder,
@@ -950,7 +919,6 @@ object LintReportFormatter {
      * @param builder Output JSON buffer.
      * @param violations Violations to serialize.
      * @param indent Base indentation prefix.
-     * @see [formatConventionsJson]
      */
     private fun appendConventionViolationsJson(
         builder: StringBuilder,
@@ -978,7 +946,6 @@ object LintReportFormatter {
      * @param ruleAt Accessor returning the rule identifier at an index.
      * @param lineAt Accessor returning the line number at an index.
      * @param messageAt Accessor returning the violation message at an index.
-     * @see [appendStyleViolationsJson]
      */
     private fun appendRuleMessageViolationsJson(
         builder: StringBuilder,
@@ -1014,7 +981,6 @@ object LintReportFormatter {
      *
      * @param value Raw string value.
      * @return Quoted, JSON-escaped string.
-     * @see [appendEscapedJsonChar]
      */
     internal fun jsonString(value: String): String {
         val builder = StringBuilder(value.length + 2)
@@ -1030,7 +996,6 @@ object LintReportFormatter {
      *
      * @param builder Output JSON buffer.
      * @param character Source character to escape.
-     * @see [jsonString]
      */
     private fun appendEscapedJsonChar(builder: StringBuilder, character: Char) {
         when (character) {
@@ -1050,7 +1015,6 @@ object LintReportFormatter {
      *
      * @param builder Output JSON buffer.
      * @param character Source character to append.
-     * @see [appendEscapedJsonChar]
      */
     private fun appendControlOrLiteral(builder: StringBuilder, character: Char) {
         if (character < ' ')

@@ -82,18 +82,18 @@ class KotlinLinterResourceProfileTest {
         val functionCount = 70_000
         Files.newBufferedWriter(hugeFile, StandardCharsets.UTF_8)
             .use { writer ->
-            writer.write("package huge\n\n")
-            for (index in 0 until functionCount) {
-                writer.write("fun fn$index(a: Int, b: Boolean): Int {\n")
-                writer.write("    if (a > 0 && b)\n")
-                writer.write("        return a + 1\n")
-                writer.write("    return 0\n")
-                writer.write("}\n")
-                writer.write(
-                    "// padding comment #$index 0123456789abcdef0123456789abcdef0123456789\n"
-                )
+                writer.write("package huge\n\n")
+                for (index in 0 until functionCount) {
+                    writer.write("fun fn$index(a: Int, b: Boolean): Int {\n")
+                    writer.write("    if (a > 0 && b)\n")
+                    writer.write("        return a + 1\n")
+                    writer.write("    return 0\n")
+                    writer.write("}\n")
+                    writer.write(
+                        "// padding comment #$index 0123456789abcdef0123456789abcdef0123456789\n"
+                    )
+                }
             }
-        }
         val fileBytes = hugeFile.fileSize()
         assertTrue(fileBytes > 10L * 1024L * 1024L, "Expected > 10 MiB file, got $fileBytes bytes")
 
@@ -331,7 +331,6 @@ class KotlinLinterResourceProfileTest {
              * @param input Value to classify.
              * @param enabled Flag enabling classification.
              * @return Classification label.
-             * @see [Service$index]
              */
             fun classify(input: Int, enabled: Boolean): String {
                 if (!enabled || input < 0)
@@ -348,7 +347,6 @@ class KotlinLinterResourceProfileTest {
              *
              * @param items Input integers.
              * @return Sum of matching items.
-             * @see [Service$index]
              */
             fun aggregate(items: List<Int>): Int {
                 var total = 0
@@ -364,7 +362,6 @@ class KotlinLinterResourceProfileTest {
              *
              * @param raw Nullable raw strings.
              * @return Cleaned uppercase strings.
-             * @see [Service$index]
              */
             fun safeTransform(raw: List<String?>): List<String> =
                 raw.mapNotNull { entry ->
@@ -379,7 +376,6 @@ class KotlinLinterResourceProfileTest {
              *
              * @param value Raw text.
              * @return Parsed integer or `-1`.
-             * @see [Service$index]
              */
             fun guardedCall(value: String): Int {
                 return try {
@@ -394,7 +390,6 @@ class KotlinLinterResourceProfileTest {
              *
              * @param remaining Steps left.
              * @return Always zero.
-             * @see [Service$index]
              */
             fun countDown(remaining: Int): Int =
                 if (remaining <= 0)

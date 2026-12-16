@@ -93,8 +93,6 @@ abstract class CheckConventionsTask : DefaultTask() {
 
     /**
      * Scans Kotlin files for package, path, DTO, visibility, test, and forbidden-pattern violations.
-     *
-     * @see [KotlinLinterEngine]
      */
     @TaskAction
     fun runCheck() {

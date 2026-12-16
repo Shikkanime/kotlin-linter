@@ -56,8 +56,6 @@ abstract class CheckNestedClassOrderTask : DefaultTask() {
 
     /**
      * Scans Kotlin classes and objects to verify nested classes are placed at the start of the container.
-     *
-     * @see [KotlinLinterEngine]
      */
     @TaskAction
     fun runCheck() {

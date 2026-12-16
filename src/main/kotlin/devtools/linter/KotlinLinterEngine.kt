@@ -30,8 +30,7 @@ data class LintRequest(
     val kdocIncludePrivate: Boolean = true,
     val kdocRequireReturn: Boolean = true,
     val kdocRequireReturnForUnit: Boolean = false,
-    val kdocRequireSee: Boolean = true,
-    val kdocRequireSeeMarkdownLink: Boolean = true,
+    val kdocForbidSee: Boolean = true,
     val kdocForbidOnProperties: Boolean = true,
     val kdocExcludeTestFiles: Boolean = true,
     val kdocSuffixes: Set<String> = LinterDefaults.KDOC_SUFFIXES,
@@ -48,6 +47,11 @@ data class LintRequest(
     val styleRedundantUnitReturnType: Boolean = true,
     val styleMethodReference: Boolean = true,
     val styleChainedCallNewLine: Boolean = true,
+    val styleIndentation: Boolean = true,
+    val styleImmutableValGetter: Boolean = true,
+    val styleMergeableIfReturn: Boolean = true,
+    val styleConsecutiveFilter: Boolean = true,
+    val styleFilterNotNull: Boolean = true,
     val styleMaxConditionOperands: Int = LinterDefaults.MAX_CONDITION_OPERANDS,
     val styleSuffixes: Set<String> = LinterDefaults.STYLE_SUFFIXES,
     val conventionsEnabled: Boolean = true,
@@ -73,7 +77,6 @@ data class LintRequest(
          *
          * @param excludedDirectories Directory names skipped during file discovery.
          * @return [LintRequest] with all rules disabled.
-         * @see [LintRequest]
          */
         fun none(
             excludedDirectories: Set<String> = LinterDefaults.EXCLUDED_DIRECTORIES
@@ -125,21 +128,18 @@ object KotlinLinterEngine {
         val runStyle: Boolean,
         val runConventions: Boolean
     ) {
-        val needsTokenParse: Boolean
-            get() =
-                hasCoreTokenRules || hasExtraTokenRules
+        private val hasCoreTokenRules: Boolean =
+            runComplexity || runUnusedImports || runUnusedFunctions
 
-        private val hasCoreTokenRules: Boolean
-            get() =
-                runComplexity || runUnusedImports || runUnusedFunctions
+        private val hasExtraTokenRules: Boolean =
+            runKDoc ||
+                runConstantOrder ||
+                runNestedClassOrder ||
+                runStyle ||
+                runConventions
 
-        private val hasExtraTokenRules: Boolean
-            get() =
-                runKDoc ||
-                    runConstantOrder ||
-                    runNestedClassOrder ||
-                    runStyle ||
-                    runConventions
+        val needsTokenParse: Boolean =
+            hasCoreTokenRules || hasExtraTokenRules
     }
 
     private const val PARALLEL_THRESHOLD: Int = 8
@@ -169,8 +169,6 @@ object KotlinLinterEngine {
      * @param request Rule selection, suffixes, thresholds, and directory exclusions.
      * @param readerFactory Optional strategy used to open a [Reader] once per discovered file.
      * @return Aggregated [LintSummary] across all analyzed files and enabled rules.
-     * @see [LintRequest]
-     * @see [LintSummary]
      */
     fun lintPaths(
         roots: List<Path>,
@@ -198,7 +196,6 @@ object KotlinLinterEngine {
      *
      * @param request Active lint configuration for the current run.
      * @return Precomputed [ActiveAnalysisOptions] shared across files.
-     * @see [lintPaths]
      */
     private fun buildActiveOptions(request: LintRequest): ActiveAnalysisOptions {
         val kdocOptions = if (request.kdocEnabled) {
@@ -207,8 +204,7 @@ object KotlinLinterEngine {
                 includePrivate = request.kdocIncludePrivate,
                 requireReturn = request.kdocRequireReturn,
                 requireReturnForUnit = request.kdocRequireReturnForUnit,
-                requireSee = request.kdocRequireSee,
-                requireSeeMarkdownLink = request.kdocRequireSeeMarkdownLink,
+                forbidSee = request.kdocForbidSee,
                 forbidOnProperties = request.kdocForbidOnProperties
             )
         } else {
@@ -225,6 +221,11 @@ object KotlinLinterEngine {
                 redundantUnitReturnType = request.styleRedundantUnitReturnType,
                 methodReference = request.styleMethodReference,
                 chainedCallNewLine = request.styleChainedCallNewLine,
+                indentation = request.styleIndentation,
+                immutableValGetter = request.styleImmutableValGetter,
+                mergeableIfReturn = request.styleMergeableIfReturn,
+                consecutiveFilter = request.styleConsecutiveFilter,
+                filterNotNull = request.styleFilterNotNull,
                 maxConditionOperands = request.styleMaxConditionOperands
             )
         } else {
@@ -245,7 +246,6 @@ object KotlinLinterEngine {
      * @param request Active lint configuration.
      * @param startNanos Monotonic start timestamp from [System.nanoTime].
      * @return Aggregated [LintSummary] across all rules.
-     * @see [LintSummary]
      */
     private fun aggregateResults(
         fileCount: Int,
@@ -300,7 +300,6 @@ object KotlinLinterEngine {
      * @param candidates File-local unused private function findings.
      * @param request Active lint configuration with path exclusions.
      * @param target Output list receiving non-excluded violations.
-     * @see [aggregateResults]
      */
     private fun appendFilteredPrivateUnused(
         candidates: List<UnusedFunctionViolation>,
@@ -323,7 +322,6 @@ object KotlinLinterEngine {
      * @param perFileResults Results produced for each analyzed file.
      * @param request Active lint configuration.
      * @param target Output list receiving unreferenced function findings.
-     * @see [collectUnusedNonPrivateFromResult]
      */
     private fun appendCrossFileUnusedFunctions(
         perFileResults: List<FileLintResult>,
@@ -345,7 +343,6 @@ object KotlinLinterEngine {
      * @param request Active lint configuration.
      * @param globalCalledNames Union of all callable names observed across analyzed files.
      * @param target Output list receiving unused function findings.
-     * @see [shouldReportNonPrivate]
      */
     private fun collectUnusedNonPrivateFromResult(
         result: FileLintResult,
@@ -375,7 +372,6 @@ object KotlinLinterEngine {
      * @param decl Candidate non-private function declaration.
      * @param request Active lint configuration.
      * @return True when [decl] is in scope and not excluded by path.
-     * @see [collectUnusedNonPrivateFromResult]
      */
     private fun shouldReportNonPrivate(decl: DeclaredFunction, request: LintRequest): Boolean {
         if ((decl.visibility == "public" || decl.visibility == "protected") && !request.checkPublicFunctions)
@@ -389,7 +385,6 @@ object KotlinLinterEngine {
      * @param path Relative file display path.
      * @param excludedPrefixes Excluded path prefixes.
      * @return True when [path] is excluded.
-     * @see [shouldReportNonPrivate]
      */
     private fun isExcludedPath(path: String, excludedPrefixes: Set<String>): Boolean {
         for (prefix in excludedPrefixes) {
@@ -408,7 +403,6 @@ object KotlinLinterEngine {
      * @param activeOptions Precomputed rule options shared across files.
      * @param readerFactory Optional custom [Reader] factory for testing.
      * @return Per-file lint results in discovery order.
-     * @see [lintSingleFile]
      */
     private fun analyzeAll(
         files: List<File>,
@@ -439,7 +433,6 @@ object KotlinLinterEngine {
      * @param activeOptions Precomputed rule options shared across files.
      * @param readerFactory Optional custom [Reader] factory for testing.
      * @return Collected [FileLintResult] for [file].
-     * @see [executeSingleFileParse]
      */
     private fun lintSingleFile(
         file: File,
@@ -517,7 +510,6 @@ object KotlinLinterEngine {
      * @param lineScanner Optional line-length scanner fed per chunk.
      * @param readerFactory Optional custom [Reader] factory for testing.
      * @return Parsed token-based rule outputs for [file].
-     * @see [CognitiveComplexityRule]
      */
     private fun executeSingleFileParse(
         file: File,
@@ -532,29 +524,29 @@ object KotlinLinterEngine {
     ): ParsedFileResult =
         openFileReader(file, readerFactory)
             .use { activeReader ->
-            if (flags.needsTokenParse) {
-                CognitiveComplexityRule.analyzeAllRules(
-                    reader = activeReader,
-                    displayPath = displayPath,
-                    scoreComplexity = flags.runComplexity,
-                    checkUnusedImports = flags.runUnusedImports,
-                    checkUnusedFunctions = flags.runUnusedFunctions,
-                    kdocOptions = kdocOptions,
-                    checkConstantOrder = flags.runConstantOrder,
-                    checkNestedClassOrder = flags.runNestedClassOrder,
-                    styleOptions = styleOptions,
-                    conventionOptions = conventionOptions,
-                    compiledPatterns = activePatterns
-                ) { chunk, offset, count ->
-                    lineScanner?.feed(chunk, offset, count)
+                if (flags.needsTokenParse) {
+                    CognitiveComplexityRule.analyzeAllRules(
+                        reader = activeReader,
+                        displayPath = displayPath,
+                        scoreComplexity = flags.runComplexity,
+                        checkUnusedImports = flags.runUnusedImports,
+                        checkUnusedFunctions = flags.runUnusedFunctions,
+                        kdocOptions = kdocOptions,
+                        checkConstantOrder = flags.runConstantOrder,
+                        checkNestedClassOrder = flags.runNestedClassOrder,
+                        styleOptions = styleOptions,
+                        conventionOptions = conventionOptions,
+                        compiledPatterns = activePatterns
+                    ) { chunk, offset, count ->
+                        lineScanner?.feed(chunk, offset, count)
+                    }
+                } else {
+                    streamChunks(activeReader) { chunk, count ->
+                        lineScanner?.feed(chunk, count)
+                    }
+                    EMPTY_PARSED_RESULT
                 }
-            } else {
-                streamChunks(activeReader) { chunk, count ->
-                    lineScanner?.feed(chunk, count)
-                }
-                EMPTY_PARSED_RESULT
             }
-        }
 
     /**
      * Evaluates which lint rules apply to [displayPath] based on extension suffixes and exclusions.
@@ -562,7 +554,6 @@ object KotlinLinterEngine {
      * @param displayPath Relative display path.
      * @param request Active lint configuration.
      * @return [FileRuleFlags] controlling rule execution for [displayPath].
-     * @see [lintSingleFile]
      */
     private fun resolveFileRuleFlags(displayPath: String, request: LintRequest): FileRuleFlags =
         FileRuleFlags(
@@ -603,7 +594,6 @@ object KotlinLinterEngine {
      * @param displayPath Relative display path.
      * @param request Active lint configuration.
      * @return File-scoped [ConventionOptions].
-     * @see [ConventionOptions]
      */
     private fun buildConventionOptions(displayPath: String, request: LintRequest): ConventionOptions {
         val isDto = !isTestPath(displayPath) && matchesAnyMarker(displayPath, request.conventionsDtoPathMarkers)
@@ -632,7 +622,6 @@ object KotlinLinterEngine {
      * @param displayPath Relative display path.
      * @param segments Configured forbidden path segments.
      * @return List of `forbidden-path-prefix` violations for [displayPath].
-     * @see [ConventionViolation]
      */
     private fun checkForbiddenPathSegments(
         displayPath: String,
@@ -666,7 +655,6 @@ object KotlinLinterEngine {
      * @param pathViolations Violations raised from the file path itself.
      * @param parsedViolations Violations raised during token parsing.
      * @return Combined violation list without copying when either input is empty.
-     * @see [lintSingleFile]
      */
     private fun mergePathViolations(
         pathViolations: List<ConventionViolation>,
@@ -688,7 +676,6 @@ object KotlinLinterEngine {
      * @param path Relative display path.
      * @param markers Substring markers to search for.
      * @return True when any marker occurs in [path].
-     * @see [buildConventionOptions]
      */
     private fun matchesAnyMarker(path: String, markers: Set<String>): Boolean {
         for (marker in markers) {
@@ -704,7 +691,6 @@ object KotlinLinterEngine {
      * @param path Relative display path.
      * @param prefixes Candidate path prefixes.
      * @return First matching prefix, or null.
-     * @see [buildConventionOptions]
      */
     private fun firstMatchingPrefix(path: String, prefixes: Set<String>): String? {
         for (prefix in prefixes) {
@@ -720,22 +706,16 @@ object KotlinLinterEngine {
      * @param displayPath Relative display path.
      * @param request Active lint configuration.
      * @return True when KDoc rules apply to [displayPath].
-     * @see [isTestPath]
      */
-    private fun shouldRunKDoc(displayPath: String, request: LintRequest): Boolean {
-        if (!shouldRunRule(request.kdocEnabled, displayPath, request.kdocSuffixes))
-            return false
-        if (request.kdocExcludeTestFiles && isTestPath(displayPath))
-            return false
-        return true
-    }
+    private fun shouldRunKDoc(displayPath: String, request: LintRequest): Boolean =
+        shouldRunRule(request.kdocEnabled, displayPath, request.kdocSuffixes) &&
+            !(request.kdocExcludeTestFiles && isTestPath(displayPath))
 
     /**
      * Returns whether [displayPath] belongs to any test or test-fixture source set.
      *
      * @param displayPath Relative display path.
      * @return True for `test`, `integrationTest`, `perfTest`, or `testFixtures` paths.
-     * @see [shouldRunKDoc]
      */
     private fun isTestPath(displayPath: String): Boolean =
         isTestExecutionPath(displayPath) || isTestFixturesPath(displayPath)
@@ -746,7 +726,6 @@ object KotlinLinterEngine {
      *
      * @param displayPath Relative display path.
      * @return True when [displayPath] holds test cases rather than test fixtures.
-     * @see [buildConventionOptions]
      */
     private fun isTestExecutionPath(displayPath: String): Boolean =
         matchesSourceSet(displayPath, "test") ||
@@ -758,7 +737,6 @@ object KotlinLinterEngine {
      *
      * @param displayPath Relative display path.
      * @return True when [displayPath] is inside `testFixtures`.
-     * @see [isTestPath]
      */
     private fun isTestFixturesPath(displayPath: String): Boolean =
         matchesSourceSet(displayPath, "testFixtures")
@@ -769,7 +747,6 @@ object KotlinLinterEngine {
      * @param displayPath Relative display path.
      * @param sourceSet Gradle source set directory name.
      * @return True when [displayPath] matches [sourceSet].
-     * @see [isTestPath]
      */
     private fun matchesSourceSet(displayPath: String, sourceSet: String): Boolean {
         if (displayPath.contains("/$sourceSet/"))
@@ -783,7 +760,6 @@ object KotlinLinterEngine {
      * @param file Source file to open.
      * @param readerFactory Optional custom [Reader] factory.
      * @return Open [Reader] positioned at the start of [file].
-     * @see [FastUtf8Reader]
      */
     private fun openFileReader(file: File, readerFactory: ((Path) -> Reader)?): Reader =
         if (readerFactory != null)
@@ -796,7 +772,6 @@ object KotlinLinterEngine {
      *
      * @param reader Open source reader.
      * @param onChunk Callback invoked for each read character chunk.
-     * @see [LineLengthStreamScanner]
      */
     private fun streamChunks(reader: Reader, onChunk: (CharArray, Int) -> Unit) {
         val buffer = REUSABLE_LINE_BUFFER.get()
@@ -815,7 +790,6 @@ object KotlinLinterEngine {
      * @param displayPath Relative display path.
      * @param suffixes Allowed filename suffixes for the rule.
      * @return True when the rule should execute on [displayPath].
-     * @see [resolveFileRuleFlags]
      */
     private fun shouldRunRule(enabled: Boolean, displayPath: String, suffixes: Set<String>): Boolean =
         enabled && matchesAnySuffix(displayPath, suffixes)
@@ -826,7 +800,6 @@ object KotlinLinterEngine {
      * @param path Relative display path.
      * @param suffixes Allowed filename suffixes.
      * @return True when at least one suffix matches.
-     * @see [shouldRunRule]
      */
     private fun matchesAnySuffix(path: String, suffixes: Set<String>): Boolean =
         suffixes.any { suffix -> path.endsWith(suffix) }
@@ -836,7 +809,6 @@ object KotlinLinterEngine {
      *
      * @param request Active lint configuration.
      * @return Combined set of file suffixes to discover.
-     * @see [lintPaths]
      */
     private fun collectActiveSuffixes(request: LintRequest): Set<String> {
         val result = LinkedHashSet<String>()
@@ -866,7 +838,6 @@ object KotlinLinterEngine {
      *
      * @param startNanos Monotonic start timestamp from [System.nanoTime].
      * @return Zero-file [LintSummary].
-     * @see [LintSummary]
      */
     private fun emptySummary(startNanos: Long): LintSummary =
         LintSummary(

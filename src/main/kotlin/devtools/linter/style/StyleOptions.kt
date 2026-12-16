@@ -12,5 +12,10 @@ internal data class StyleOptions(
     val redundantUnitReturnType: Boolean = true,
     val methodReference: Boolean = true,
     val chainedCallNewLine: Boolean = true,
+    val indentation: Boolean = true,
+    val immutableValGetter: Boolean = true,
+    val mergeableIfReturn: Boolean = true,
+    val consecutiveFilter: Boolean = true,
+    val filterNotNull: Boolean = true,
     val maxConditionOperands: Int = LinterDefaults.MAX_CONDITION_OPERANDS
 )

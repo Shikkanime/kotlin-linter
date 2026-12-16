@@ -56,8 +56,6 @@ abstract class CheckUnusedImportsTask : DefaultTask() {
 
     /**
      * Scans matching Kotlin files for unused or duplicate imports.
-     *
-     * @see [KotlinLinterEngine]
      */
     @TaskAction
     fun runCheck() {

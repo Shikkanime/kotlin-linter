@@ -37,8 +37,7 @@ abstract class KDocRuleConfig {
     abstract val includePrivate: Property<Boolean>
     abstract val requireReturn: Property<Boolean>
     abstract val requireReturnForUnit: Property<Boolean>
-    abstract val requireSee: Property<Boolean>
-    abstract val requireSeeMarkdownLink: Property<Boolean>
+    abstract val forbidSee: Property<Boolean>
     abstract val forbidOnProperties: Property<Boolean>
     abstract val excludeTestFiles: Property<Boolean>
     abstract val suffixes: SetProperty<String>
@@ -64,6 +63,11 @@ abstract class StyleRuleConfig {
     abstract val redundantUnitReturnType: Property<Boolean>
     abstract val methodReference: Property<Boolean>
     abstract val chainedCallNewLine: Property<Boolean>
+    abstract val indentation: Property<Boolean>
+    abstract val immutableValGetter: Property<Boolean>
+    abstract val mergeableIfReturn: Property<Boolean>
+    abstract val consecutiveFilter: Property<Boolean>
+    abstract val filterNotNull: Property<Boolean>
     abstract val maxConditionOperands: Property<Int>
     abstract val suffixes: SetProperty<String>
 }
@@ -92,7 +96,6 @@ abstract class ConventionsRuleConfig {
      * @param pathPrefixes Optional relative path prefixes restricting where the rule applies.
      * @param excludePathPrefixes Optional relative path prefixes exempted from the rule.
      * @param message Human-readable remediation message emitted on match.
-     * @see [ForbiddenPatternSpec]
      */
     @Suppress("unused")
     fun forbid(
@@ -151,7 +154,6 @@ abstract class KotlinLinterExtension {
      * Configures the Sonar S3776 cognitive complexity rule.
      *
      * @param action Configuration action applied to [complexity].
-     * @see [ComplexityRuleConfig]
      */
     @Suppress("unused")
     fun complexity(action: Action<in ComplexityRuleConfig>) {
@@ -162,7 +164,6 @@ abstract class KotlinLinterExtension {
      * Configures the code line length rule.
      *
      * @param action Configuration action applied to [lineLength].
-     * @see [LineLengthRuleConfig]
      */
     @Suppress("unused")
     fun lineLength(action: Action<in LineLengthRuleConfig>) {
@@ -173,7 +174,6 @@ abstract class KotlinLinterExtension {
      * Configures the unused imports rule.
      *
      * @param action Configuration action applied to [unusedImports].
-     * @see [UnusedImportsRuleConfig]
      */
     @Suppress("unused")
     fun unusedImports(action: Action<in UnusedImportsRuleConfig>) {
@@ -184,7 +184,6 @@ abstract class KotlinLinterExtension {
      * Configures the unused functions rule.
      *
      * @param action Configuration action applied to [unusedFunctions].
-     * @see [UnusedFunctionsRuleConfig]
      */
     @Suppress("unused")
     fun unusedFunctions(action: Action<in UnusedFunctionsRuleConfig>) {
@@ -195,7 +194,6 @@ abstract class KotlinLinterExtension {
      * Configures the function KDoc completeness and forbidden-property KDoc rules.
      *
      * @param action Configuration action applied to [kdoc].
-     * @see [KDocRuleConfig]
      */
     @Suppress("unused")
     fun kdoc(action: Action<in KDocRuleConfig>) {
@@ -206,7 +204,6 @@ abstract class KotlinLinterExtension {
      * Configures the constant-placement rule requiring constants at the start of classes.
      *
      * @param action Configuration action applied to [constantOrder].
-     * @see [ConstantOrderRuleConfig]
      */
     @Suppress("unused")
     fun constantOrder(action: Action<in ConstantOrderRuleConfig>) {
@@ -217,7 +214,6 @@ abstract class KotlinLinterExtension {
      * Configures the nested-class-placement rule requiring nested classes at the start of classes.
      *
      * @param action Configuration action applied to [nestedClassOrder].
-     * @see [NestedClassOrderRuleConfig]
      */
     @Suppress("unused")
     fun nestedClassOrder(action: Action<in NestedClassOrderRuleConfig>) {
@@ -228,7 +224,6 @@ abstract class KotlinLinterExtension {
      * Configures Kotlin layout, explicit return type, and condition-operand rules.
      *
      * @param action Configuration action applied to [style].
-     * @see [StyleRuleConfig]
      */
     @Suppress("unused")
     fun style(action: Action<in StyleRuleConfig>) {
@@ -239,7 +234,6 @@ abstract class KotlinLinterExtension {
      * Configures architectural, DTO, test, and forbidden-pattern conventions.
      *
      * @param action Configuration action applied to [conventions].
-     * @see [ConventionsRuleConfig]
      */
     @Suppress("unused")
     fun conventions(action: Action<in ConventionsRuleConfig>) {

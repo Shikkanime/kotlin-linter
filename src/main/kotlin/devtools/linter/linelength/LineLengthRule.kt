@@ -16,7 +16,6 @@ object LineLengthRule {
      * @param displayPath Logical path recorded on any [LineLengthViolation].
      * @param maxLength Maximum allowed code characters per line.
      * @return Ordered list of [LineLengthViolation] entries found in [source].
-     * @see [LineLengthViolation]
      */
     fun analyzeSource(
         source: CharSequence,
@@ -64,7 +63,6 @@ object LineLengthRule {
      * @param rawEnd Exclusive end index of the line inside [buffer].
      * @param currentlyInBlockComment True when a block comment was open before this line.
      * @return [LineScanState] containing the code span and updated block comment state.
-     * @see [LineLengthStreamScanner]
      */
     internal fun inspectCharRange(
         buffer: CharArray,
@@ -99,7 +97,6 @@ object LineLengthRule {
      * @param rawEnd Exclusive end index of the line.
      * @param currentlyInBlockComment True when a block comment was open before this line.
      * @return [LineScanState] containing the code span and updated block comment state.
-     * @see [LineLengthStreamScanner]
      */
     internal fun inspectSequenceRange(
         source: CharSequence,
@@ -133,7 +130,6 @@ object LineLengthRule {
      * @param start Trimmed start index inside [buffer].
      * @param end Trimmed exclusive end index inside [buffer].
      * @return [LineScanState] after scanning past any closing comment delimiter.
-     * @see [inspectCharRange]
      */
     private fun inspectCharRangeInBlockComment(
         buffer: CharArray,
@@ -158,7 +154,6 @@ object LineLengthRule {
      * @param start Trimmed start index inside [source].
      * @param end Trimmed exclusive end index inside [source].
      * @return [LineScanState] after scanning past any closing comment delimiter.
-     * @see [inspectSequenceRange]
      */
     private fun inspectSequenceInBlockComment(
         source: CharSequence,
@@ -183,7 +178,6 @@ object LineLengthRule {
      * @param start Inclusive search start index.
      * @param totalLength Exclusive upper bound in [source].
      * @return Index of `\n`, `\r`, or [totalLength] when EOF is reached.
-     * @see [analyzeSource]
      */
     private fun findLineEnd(source: CharSequence, start: Int, totalLength: Int): Int {
         var index = start
@@ -199,7 +193,6 @@ object LineLengthRule {
      * @param lineEnd Index of the line-break character.
      * @param totalLength Exclusive upper bound in [source].
      * @return Index of the first character on the following line.
-     * @see [analyzeSource]
      */
     private fun advancePastNewline(source: CharSequence, lineEnd: Int, totalLength: Int): Int {
         if (source[lineEnd] == '\r' && lineEnd + 1 < totalLength && source[lineEnd + 1] == '\n')
@@ -214,7 +207,6 @@ object LineLengthRule {
      * @param start Inclusive start index.
      * @param end Exclusive end index.
      * @return First non-whitespace index, or [end] when blank.
-     * @see [inspectCharRange]
      */
     private fun skipLeadingWhitespace(buffer: CharArray, start: Int, end: Int): Int {
         var index = start
@@ -230,7 +222,6 @@ object LineLengthRule {
      * @param start Inclusive non-whitespace start index.
      * @param end Exclusive end index.
      * @return Exclusive index after the last non-whitespace character.
-     * @see [inspectCharRange]
      */
     private fun skipTrailingWhitespace(buffer: CharArray, start: Int, end: Int): Int {
         var index = end
@@ -248,7 +239,6 @@ object LineLengthRule {
      * @param first Expected first marker character.
      * @param second Expected second marker character.
      * @return True when [first] and [second] match at [start].
-     * @see [inspectCharRange]
      */
     private fun startsWithMarker(
         buffer: CharArray,
@@ -266,7 +256,6 @@ object LineLengthRule {
      * @param start Inclusive search start index.
      * @param end Exclusive bound in [buffer].
      * @return Index of `*` in the closing delimiter, or `-1` if absent.
-     * @see [inspectCharRangeInBlockComment]
      */
     private fun indexOfBlockEnd(buffer: CharArray, start: Int, end: Int): Int {
         var index = start
@@ -285,7 +274,6 @@ object LineLengthRule {
      * @param start Inclusive start index.
      * @param end Exclusive end index.
      * @return First non-whitespace index, or [end] when blank.
-     * @see [inspectSequenceRange]
      */
     private fun skipLeadingWhitespace(source: CharSequence, start: Int, end: Int): Int {
         var index = start
@@ -301,7 +289,6 @@ object LineLengthRule {
      * @param start Inclusive non-whitespace start index.
      * @param end Exclusive end index.
      * @return Exclusive index after the last non-whitespace character.
-     * @see [inspectSequenceRange]
      */
     private fun skipTrailingWhitespace(source: CharSequence, start: Int, end: Int): Int {
         var index = end
@@ -319,7 +306,6 @@ object LineLengthRule {
      * @param first Expected first marker character.
      * @param second Expected second marker character.
      * @return True when [first] and [second] match at [start].
-     * @see [inspectSequenceRange]
      */
     private fun startsWithMarker(
         source: CharSequence,
@@ -337,7 +323,6 @@ object LineLengthRule {
      * @param start Inclusive search start index.
      * @param end Exclusive bound in [source].
      * @return Index of `*` in the closing delimiter, or `-1` if absent.
-     * @see [inspectSequenceInBlockComment]
      */
     private fun indexOfBlockEnd(source: CharSequence, start: Int, end: Int): Int {
         var index = start

@@ -85,10 +85,7 @@ abstract class LintKotlinTask : DefaultTask() {
     abstract val kdocRequireReturnForUnit: Property<Boolean>
 
     @get:Input
-    abstract val kdocRequireSee: Property<Boolean>
-
-    @get:Input
-    abstract val kdocRequireSeeMarkdownLink: Property<Boolean>
+    abstract val kdocForbidSee: Property<Boolean>
 
     @get:Input
     abstract val kdocForbidOnProperties: Property<Boolean>
@@ -137,6 +134,21 @@ abstract class LintKotlinTask : DefaultTask() {
 
     @get:Input
     abstract val styleChainedCallNewLine: Property<Boolean>
+
+    @get:Input
+    abstract val styleIndentation: Property<Boolean>
+
+    @get:Input
+    abstract val styleImmutableValGetter: Property<Boolean>
+
+    @get:Input
+    abstract val styleMergeableIfReturn: Property<Boolean>
+
+    @get:Input
+    abstract val styleConsecutiveFilter: Property<Boolean>
+
+    @get:Input
+    abstract val styleFilterNotNull: Property<Boolean>
 
     @get:Input
     abstract val styleMaxConditionOperands: Property<Int>
@@ -271,8 +283,6 @@ abstract class LintKotlinTask : DefaultTask() {
 
     /**
      * Runs all enabled lint rules directly in-process in a single parallel streaming pass.
-     *
-     * @see [KotlinLinterEngine]
      */
     @TaskAction
     fun runLint() {
@@ -337,7 +347,6 @@ abstract class LintKotlinTask : DefaultTask() {
      * Resolves the effective [LintOutputFormat] honoring `--format`, `--summary`, `--json`, and extension defaults.
      *
      * @return Selected [LintOutputFormat].
-     * @see [LintOutputFormat]
      */
     private fun resolveOutputFormat(): LintOutputFormat {
         val raw = when {
@@ -358,7 +367,6 @@ abstract class LintKotlinTask : DefaultTask() {
      *
      * @param format Selected [LintOutputFormat].
      * @return Non-negative file limit (`0` means unlimited).
-     * @see [CompactLintReportFormatter]
      */
     private fun resolveMaxFiles(format: LintOutputFormat): Int =
         if (maxFilesOption.isPresent)
@@ -381,7 +389,6 @@ abstract class LintKotlinTask : DefaultTask() {
      * @param resolvedLength Effective line length limit.
      * @param maxFiles Effective file cap (`0` for unlimited).
      * @return Rendered report text or JSON payload.
-     * @see [CompactLintReportFormatter]
      */
     private fun renderReport(
         summary: LintSummary,
@@ -440,7 +447,6 @@ abstract class LintKotlinTask : DefaultTask() {
      * @param summary Filtered [LintSummary].
      * @param complexityViolationCount Precomputed count of functions exceeding complexity limit.
      * @return Sum of all violations in [summary].
-     * @see [runLint]
      */
     private fun countTotalViolations(summary: LintSummary, complexityViolationCount: Int): Int =
         complexityViolationCount +
@@ -459,7 +465,6 @@ abstract class LintKotlinTask : DefaultTask() {
      * @param resolvedLength Effective line length limit.
      * @param cliPaths Explicit target paths passed via `--paths`.
      * @return Populated [LintRequest].
-     * @see [LintRequest]
      */
     private fun buildLintRequest(resolvedLength: Int, cliPaths: List<String>): LintRequest =
         LintRequest(
@@ -478,8 +483,7 @@ abstract class LintKotlinTask : DefaultTask() {
             kdocIncludePrivate = kdocIncludePrivate.get(),
             kdocRequireReturn = kdocRequireReturn.get(),
             kdocRequireReturnForUnit = kdocRequireReturnForUnit.get(),
-            kdocRequireSee = kdocRequireSee.get(),
-            kdocRequireSeeMarkdownLink = kdocRequireSeeMarkdownLink.get(),
+            kdocForbidSee = kdocForbidSee.get(),
             kdocForbidOnProperties = kdocForbidOnProperties.get(),
             kdocExcludeTestFiles = kdocExcludeTestFiles.get(),
             kdocSuffixes = kdocSuffixes.get(),
@@ -496,6 +500,11 @@ abstract class LintKotlinTask : DefaultTask() {
             styleRedundantUnitReturnType = styleRedundantUnitReturnType.get(),
             styleMethodReference = styleMethodReference.get(),
             styleChainedCallNewLine = styleChainedCallNewLine.get(),
+            styleIndentation = styleIndentation.get(),
+            styleImmutableValGetter = styleImmutableValGetter.get(),
+            styleMergeableIfReturn = styleMergeableIfReturn.get(),
+            styleConsecutiveFilter = styleConsecutiveFilter.get(),
+            styleFilterNotNull = styleFilterNotNull.get(),
             styleMaxConditionOperands = styleMaxConditionOperands.get(),
             styleSuffixes = styleSuffixes.get(),
             conventionsEnabled = conventionsEnabled.get(),

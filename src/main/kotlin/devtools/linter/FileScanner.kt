@@ -13,7 +13,6 @@ object FileScanner {
      * @param suffixes Allowed filename suffixes (for example `.kt` and `.kts`).
      * @param excludedDirectories Directory names skipped during recursive traversal.
      * @return Deterministic, deduplicated list of normalized [File] handles.
-     * @see [KotlinLinterEngine]
      */
     internal fun discoverRawFiles(
         roots: List<Path>,
@@ -39,7 +38,6 @@ object FileScanner {
      * @param excludedDirectories Directory names skipped during traversal.
      * @param seen Normalized file paths already collected.
      * @param discovered Output list receiving matching [File] handles.
-     * @see [discoverRawFiles]
      */
     private fun collectRootInto(
         root: Path,
@@ -70,7 +68,6 @@ object FileScanner {
      *
      * @param baseDirectory Optional base directory for relative display paths.
      * @return Prefix string ending with `/` (or null if [baseDirectory] is null).
-     * @see [formatDisplayPath]
      */
     fun buildBasePrefix(baseDirectory: Path?): String? {
         if (baseDirectory == null)
@@ -91,7 +88,6 @@ object FileScanner {
      * @param file Normalized [File] to format.
      * @param basePrefix Optional normalized prefix returned by [buildBasePrefix].
      * @return Relative slash-separated path, or the absolute path string when outside [basePrefix].
-     * @see [KotlinLinterEngine]
      */
     fun formatDisplayPath(file: File, basePrefix: String?): String {
         val raw = file.path
@@ -115,7 +111,6 @@ object FileScanner {
      * @param suffixes Allowed filename suffixes.
      * @param excludedDirectories Directory names skipped during traversal.
      * @return Ordered list of matching [File] handles.
-     * @see [walkRootDirectory]
      */
     private fun discoverSingleRoot(
         root: Path,
@@ -144,7 +139,6 @@ object FileScanner {
      * @param suffixes Allowed filename suffixes.
      * @param excludedDirectories Directory names skipped during traversal.
      * @return Deterministic list of matching [File] handles inside [root].
-     * @see [collectSubtreeFiles]
      */
     private fun walkRootDirectory(
         root: File,
@@ -194,7 +188,6 @@ object FileScanner {
      * @param suffixes Allowed filename suffixes.
      * @param excludedDirectories Directory names skipped during traversal.
      * @return Path-sorted list of matching [File] handles.
-     * @see [walkDirectoryRecursive]
      */
     private fun collectSubtreeFiles(
         root: File,
@@ -214,7 +207,6 @@ object FileScanner {
      * @param suffixes Allowed filename suffixes.
      * @param excludedDirectories Directory names skipped during traversal.
      * @param collected Output list receiving discovered files.
-     * @see [FileScanner]
      */
     private fun walkDirectoryRecursive(
         directory: File,
@@ -242,7 +234,6 @@ object FileScanner {
      * @param name Filename to test.
      * @param suffixes Allowed filename suffixes.
      * @return True when [name] matches at least one suffix.
-     * @see [FileScanner]
      */
     private fun hasSuffix(name: String, suffixes: Set<String>): Boolean {
         for (suffix in suffixes) {

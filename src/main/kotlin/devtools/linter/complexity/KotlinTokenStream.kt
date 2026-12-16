@@ -66,6 +66,15 @@ internal enum class TokenKind {
     OPERATOR
 }
 
+internal interface TokenObserver {
+    /**
+     * Observes the newly read token in [tokens].
+     *
+     * @param tokens Token stream positioned on the new current token.
+     */
+    fun onToken(tokens: KotlinTokenStream)
+}
+
 internal class KotlinTokenStream(
     private val reader: Reader,
     private val onChunk: ((CharArray, Int, Int) -> Unit)? = null,
@@ -94,6 +103,9 @@ internal class KotlinTokenStream(
     private var eofReached: Boolean = false
 
     private var currentLine: Int = 1
+    private var currentLineIndent: Int = 0
+    private var currentLineHasTab: Boolean = false
+    private var atLineStart: Boolean = true
     private var templateDepth: Int = 0
     private var templateTripleQuoted: BooleanArray = EMPTY_BOOLEANS
     private var templateDollarCount: IntArray = EMPTY_INTS
@@ -111,6 +123,7 @@ internal class KotlinTokenStream(
         private set
 
     internal var lambdaObserver: LambdaMethodReferenceTracker? = null
+    internal var extraTokenObserver: TokenObserver? = null
 
     val text: String
         get() {
@@ -138,6 +151,16 @@ internal class KotlinTokenStream(
     var hadSpaceBefore: Boolean = false
         private set
 
+    var lineIndent: Int = 0
+        private set
+
+    var lineHasTab: Boolean = false
+        private set
+
+    val inStringTemplate: Boolean
+        get() =
+            templateDepth > 0
+
     var isBacktickIdentifier: Boolean = false
         private set
 
@@ -155,7 +178,6 @@ internal class KotlinTokenStream(
      *
      * @param dest Reusable destination buffer.
      * @return Number of characters copied, or `-1` if the token exceeds [dest].
-     * @see [KotlinTokenStream]
      */
     fun copyCurrentText(dest: CharArray): Int {
         val cached = materializedText
@@ -178,7 +200,6 @@ internal class KotlinTokenStream(
      *
      * @param expected Target string to compare against the current token text.
      * @return True if the current token text matches [expected] exactly.
-     * @see [KotlinTokenStream]
      */
     fun textEquals(expected: String): Boolean {
         val cached = materializedText
@@ -193,7 +214,6 @@ internal class KotlinTokenStream(
      * Advances the stream to the next non-trivia Kotlin token.
      *
      * @return The new current [TokenKind].
-     * @see [TokenKind]
      */
     fun advance(): TokenKind {
         tokenIndex++
@@ -220,6 +240,9 @@ internal class KotlinTokenStream(
         }
 
         line = currentLine
+        lineIndent = currentLineIndent
+        lineHasTab = currentLineHasTab
+        atLineStart = false
         if (ch == '}'.code && tryCloseTemplateExpression()) {
             setToken(TokenKind.RBRACE, "}")
             notifyTokenObservers()
@@ -240,8 +263,6 @@ internal class KotlinTokenStream(
 
     /**
      * Marks any matching pending import when the current token is an identifier.
-     *
-     * @see [UnusedImportTracker]
      */
     private fun markUsedImportIfPending() {
         if (!recordIdentifierUsage || kind != TokenKind.IDENTIFIER)
@@ -253,9 +274,6 @@ internal class KotlinTokenStream(
 
     /**
      * Feeds the newly read token into active token observers and pattern matchers.
-     *
-     * @see [TokenPatternMatcher]
-     * @see [LambdaMethodReferenceTracker]
      */
     private fun notifyTokenObservers() {
         if (kind == TokenKind.EOF)
@@ -263,6 +281,7 @@ internal class KotlinTokenStream(
         if (recordIdentifierUsage)
             patternMatcher?.onToken(this)
         lambdaObserver?.onToken(this)
+        extraTokenObserver?.onToken(this)
     }
 
     /**
@@ -270,7 +289,6 @@ internal class KotlinTokenStream(
      *
      * @param tokenKind New current [TokenKind].
      * @param tokenText Pre-materialized token text.
-     * @see [TokenKind]
      */
     private fun setToken(tokenKind: TokenKind, tokenText: String) {
         kind = tokenKind
@@ -283,7 +301,6 @@ internal class KotlinTokenStream(
      * Drains any remaining unread chunks from [reader] so [onChunk] observes the entire file.
      *
      * @return Unit once EOF has been reached.
-     * @see [KotlinTokenStream]
      */
     fun drainRemaining() {
         while (!eofReached) {
@@ -299,7 +316,6 @@ internal class KotlinTokenStream(
      *
      * @param ch Leading non-trivia character.
      * @return True when [ch] started a recognized token rather than a fallback operator.
-     * @see [advance]
      */
     private fun dispatchToken(ch: Char): Boolean {
         if (isIdentifierStart(ch)) {
@@ -329,8 +345,6 @@ internal class KotlinTokenStream(
 
     /**
      * Advances past whitespace, newlines, and comments before the next token.
-     *
-     * @see [trySkipTriviaChar]
      */
     private fun skipWhitespaceAndComments() {
         while (true) {
@@ -343,13 +357,19 @@ internal class KotlinTokenStream(
 
     /**
      * Fast-scans contiguous inline spaces, tabs, and newlines inside the current buffer chunk.
-     *
-     * @see [skipWhitespaceAndComments]
      */
     private fun skipInlineWhitespace() {
         while (bufferPos < bufferLimit) {
             when (buffer[bufferPos]) {
-                ' ', '\t', '\u000C' -> {
+                ' ' -> {
+                    recordHorizontalTrivia(' '.code)
+                    bufferPos++
+                }
+                '\t' -> {
+                    recordHorizontalTrivia('\t'.code)
+                    bufferPos++
+                }
+                '\u000C' -> {
                     hadSpaceBefore = true
                     bufferPos++
                 }
@@ -357,7 +377,7 @@ internal class KotlinTokenStream(
                     hadNewlineBefore = true
                     hadSpaceBefore = true
                     bufferPos++
-                    currentLine++
+                    advanceNewlineMetrics()
                 }
                 else -> return
             }
@@ -365,15 +385,41 @@ internal class KotlinTokenStream(
     }
 
     /**
+     * Records leading spaces or tabs at the start of a source line and marks space trivia.
+     *
+     * @param ch Whitespace character code (`' '` or `'\t'`).
+     */
+    private fun recordHorizontalTrivia(ch: Int) {
+        hadSpaceBefore = true
+        if (!atLineStart)
+            return
+        if (ch == ' '.code) {
+            currentLineIndent++
+        } else if (ch == '\t'.code) {
+            currentLineHasTab = true
+            currentLineIndent += 4
+        }
+    }
+
+    /**
+     * Resets start-of-line indentation tracking when advancing to a new source line.
+     */
+    private fun advanceNewlineMetrics() {
+        currentLine++
+        atLineStart = true
+        currentLineIndent = 0
+        currentLineHasTab = false
+    }
+
+    /**
      * Consumes one whitespace, newline, or comment trivia sequence starting at [ch].
      *
      * @param ch Next character code in the stream.
      * @return True if trivia was consumed.
-     * @see [skipWhitespaceAndComments]
      */
     private fun trySkipTriviaChar(ch: Int): Boolean {
         if (ch == ' '.code || ch == '\t'.code || ch == '\u000C'.code) {
-            hadSpaceBefore = true
+            recordHorizontalTrivia(ch)
             consumeChar()
             return true
         }
@@ -392,7 +438,6 @@ internal class KotlinTokenStream(
      * Consumes a `\n`, `\r`, or `\r\n` newline sequence and increments line tracking.
      *
      * @param ch Leading `\n` or `\r` character code.
-     * @see [trySkipTriviaChar]
      */
     private fun skipNewlineTrivia(ch: Int) {
         hadNewlineBefore = true
@@ -400,24 +445,25 @@ internal class KotlinTokenStream(
         consumeChar()
         if (ch == '\r'.code && peekChar() == '\n'.code)
             consumeChar()
-        currentLine++
+        advanceNewlineMetrics()
     }
 
     /**
      * Skips a single-line or nested block/KDoc comment if present.
      *
      * @return True when a comment was matched and skipped.
-     * @see [skipNestedBlockComment]
      */
     private fun trySkipComment(): Boolean {
         val next = peekCharAt(1)
         if (next == '/'.code) {
+            atLineStart = false
             consumeChar()
             consumeChar()
             skipLineComment()
             return true
         }
         if (next == '*'.code) {
+            atLineStart = false
             consumeChar()
             consumeChar()
             val isKDoc = peekChar() == '*'.code && peekCharAt(1) != '/'.code
@@ -429,8 +475,6 @@ internal class KotlinTokenStream(
 
     /**
      * Advances through a `//` single-line comment until the next line break or EOF.
-     *
-     * @see [trySkipComment]
      */
     private fun skipLineComment() {
         while (true) {
@@ -449,7 +493,6 @@ internal class KotlinTokenStream(
      * Skips a nested block comment while optionally capturing KDoc tags and references.
      *
      * @param isKDoc True when the block is a non-empty KDoc comment.
-     * @see [KDocBuffer]
      */
     private fun skipNestedBlockComment(isKDoc: Boolean) {
         val tracker = importTracker
@@ -479,7 +522,6 @@ internal class KotlinTokenStream(
      * @param captureKDoc Whether to record lines into [kdocBuffer].
      * @param trackKDocRefs Whether to scan `[Ident]` and `@see` references for imports.
      * @return Updated comment nesting depth.
-     * @see [skipNestedBlockComment]
      */
     private fun stepBlockCommentChar(
         ch: Int,
@@ -512,13 +554,12 @@ internal class KotlinTokenStream(
      * Advances past a line break inside a block comment and updates [currentLine].
      *
      * @param ch Leading `\n` or `\r` character code.
-     * @see [stepBlockCommentChar]
      */
     private fun handleCommentNewline(ch: Int) {
         hadNewlineBefore = true
         if (ch == '\r'.code && peekChar() == '\n'.code)
             consumeChar()
-        currentLine++
+        advanceNewlineMetrics()
     }
 
     /**
@@ -526,7 +567,6 @@ internal class KotlinTokenStream(
      *
      * @param trigger Character code that opened the reference (`[` or `@`).
      * @param captureKDoc Whether characters should also be echoed to [kdocBuffer].
-     * @see [emitAuxiliaryIdentifier]
      */
     private fun scanKDocReference(trigger: Int, captureKDoc: Boolean) {
         if (trigger == '@'.code) {
@@ -551,7 +591,6 @@ internal class KotlinTokenStream(
      *
      * @param count Number of characters to advance.
      * @param captureKDoc Whether to forward each character to [kdocBuffer].
-     * @see [scanKDocReference]
      */
     private fun advanceKDocChars(count: Int, captureKDoc: Boolean) {
         repeat(count) {
@@ -565,7 +604,6 @@ internal class KotlinTokenStream(
      * Consumes horizontal whitespace inside a KDoc block while echoing to [kdocBuffer].
      *
      * @param captureKDoc Whether spaces should be forwarded to [kdocBuffer].
-     * @see [scanKDocReference]
      */
     private fun skipKDocSpaces(captureKDoc: Boolean) {
         while (bufferPos < bufferLimit && (buffer[bufferPos] == ' ' || buffer[bufferPos] == '\t')) {
@@ -579,7 +617,6 @@ internal class KotlinTokenStream(
      * Reads an identifier inside KDoc or a string template and marks matching imports as used.
      *
      * @param captureKDoc Whether to forward characters to [kdocBuffer].
-     * @see [UnusedImportTracker]
      */
     private fun emitAuxiliaryIdentifier(captureKDoc: Boolean) {
         val tracker = importTracker ?: return
@@ -600,8 +637,6 @@ internal class KotlinTokenStream(
 
     /**
      * Reads an unquoted identifier or keyword, slicing inline when contained in the active chunk.
-     *
-     * @see [emitInlineIdentifier]
      */
     private fun readIdentifierOrKeyword() {
         val fastStart = bufferPos
@@ -620,7 +655,6 @@ internal class KotlinTokenStream(
      *
      * @param start Inclusive start index in [buffer].
      * @param length Identifier character length.
-     * @see [classifyKeywordChars]
      */
     private fun emitInlineIdentifier(start: Int, length: Int) {
         val matched = classifyKeywordChars(buffer, start, length)
@@ -640,7 +674,6 @@ internal class KotlinTokenStream(
      * Reads an identifier spanning a buffer refill boundary into [textBuilder].
      *
      * @param fastStart Start index of the prefix already scanned in [buffer].
-     * @see [readIdentifierOrKeyword]
      */
     private fun emitSpanningIdentifier(fastStart: Int) {
         textBuilder.setLength(0)
@@ -666,7 +699,6 @@ internal class KotlinTokenStream(
      *
      * @param tokenKind Token classification to check.
      * @return True when [tokenKind] can carry identifier text.
-     * @see [TokenKind]
      */
     private fun isSoftKeyword(tokenKind: TokenKind): Boolean =
         tokenKind == TokenKind.KW_INIT ||
@@ -678,8 +710,6 @@ internal class KotlinTokenStream(
 
     /**
      * Reads a backtick-escaped identifier (such as test method sentence names).
-     *
-     * @see [isBacktickIdentifier]
      */
     private fun readBacktickIdentifier() {
         consumeChar()
@@ -689,7 +719,7 @@ internal class KotlinTokenStream(
             if (ch < 0 || ch == '`'.code)
                 break
             if (ch == '\n'.code)
-                currentLine++
+                advanceNewlineMetrics()
             textBuilder.append(ch.toChar())
         }
         isBacktickIdentifier = true
@@ -698,8 +728,6 @@ internal class KotlinTokenStream(
 
     /**
      * Consumes a Kotlin character literal token.
-     *
-     * @see [TokenKind]
      */
     private fun readCharLiteral() {
         consumeChar()
@@ -717,7 +745,6 @@ internal class KotlinTokenStream(
      * Dispatches a Kotlin multi-dollar string literal or falls back to a single operator token.
      *
      * @return True once the token has been emitted.
-     * @see [readStringLiteral]
      */
     private fun readDollarOrMultiDollarString(): Boolean {
         var dollars = 0
@@ -737,7 +764,6 @@ internal class KotlinTokenStream(
      * Opens a standard or triple-quoted Kotlin string literal with [dollarCount] interpolation prefix.
      *
      * @param dollarCount Interpolation dollar prefix length (`1` for standard strings).
-     * @see [scanStringBody]
      */
     private fun readStringLiteral(dollarCount: Int) {
         val isTriple = peekCharAt(1) == '"'.code && peekCharAt(2) == '"'.code
@@ -754,7 +780,6 @@ internal class KotlinTokenStream(
      *
      * @param isTriple True when inside a triple-quoted string.
      * @param dollarCount Number of `$` characters required to open interpolation.
-     * @see [stepStringChar]
      */
     private fun scanStringBody(isTriple: Boolean, dollarCount: Int) {
         while (true) {
@@ -782,7 +807,6 @@ internal class KotlinTokenStream(
      * @param ch Current character code.
      * @param isTriple True when inside a triple-quoted string.
      * @return True when the string literal closed and emitted [TokenKind.LITERAL].
-     * @see [scanStringBody]
      */
     private fun stepStringChar(ch: Int, isTriple: Boolean): Boolean {
         if (isTriple) {
@@ -810,8 +834,6 @@ internal class KotlinTokenStream(
 
     /**
      * Emits a completed literal token.
-     *
-     * @see [TokenKind]
      */
     private fun finishLiteralToken() {
         setToken(TokenKind.LITERAL, "")
@@ -823,7 +845,6 @@ internal class KotlinTokenStream(
      * @param isTriple True when inside a triple-quoted string.
      * @param dollarCount Dollar prefix count required for interpolation.
      * @return True when an interpolated expression block was entered.
-     * @see [pushTemplateFrame]
      */
     private fun tryEnterTemplateExpression(isTriple: Boolean, dollarCount: Int): Boolean {
         var matched = 0
@@ -842,7 +863,6 @@ internal class KotlinTokenStream(
      *
      * @param dollarCount Dollar prefix count required for interpolation.
      * @return True when a `$ident` interpolation reference was consumed.
-     * @see [UnusedImportTracker]
      */
     private fun tryRecordSimpleTemplateIdentifier(dollarCount: Int): Boolean {
         val tracker = importTracker ?: return false
@@ -871,7 +891,6 @@ internal class KotlinTokenStream(
      * Consumes closing `"""` (and any adjacent extra quotes) at the end of a raw string.
      *
      * @return True when a closing triple-quote sequence was consumed.
-     * @see [stepStringChar]
      */
     private fun tryCloseTripleString(): Boolean {
         if (peekChar() != '"'.code || peekCharAt(1) != '"'.code || peekCharAt(2) != '"'.code)
@@ -888,7 +907,6 @@ internal class KotlinTokenStream(
      * Closes the innermost string template expression when `}` matches depth 0 inside it.
      *
      * @return True when the stream should resume scanning the enclosing string after `}`.
-     * @see [scanStringBody]
      */
     private fun tryCloseTemplateExpression(): Boolean {
         if (templateDepth == 0)
@@ -911,7 +929,6 @@ internal class KotlinTokenStream(
      *
      * @param isTriple True when the template belongs to a triple-quoted string.
      * @param dollarCount Number of `$` prefixes for this string literal.
-     * @see [tryEnterTemplateExpression]
      */
     private fun pushTemplateFrame(isTriple: Boolean, dollarCount: Int) {
         if (templateDepth == templateBraceDepth.size) {
@@ -931,8 +948,6 @@ internal class KotlinTokenStream(
 
     /**
      * Consumes an integer, hex, binary, or float literal prefix without decimal dot handling.
-     *
-     * @see [isNumberLiteralChar]
      */
     private fun readNumberLiteral() {
         while (true) {
@@ -949,7 +964,6 @@ internal class KotlinTokenStream(
      *
      * @param c Character to test.
      * @return True for ASCII digits, letters (suffixes/hex), or underscores.
-     * @see [readNumberLiteral]
      */
     private fun isNumberLiteralChar(c: Char): Boolean =
         c in '0'..'9' ||
@@ -962,7 +976,6 @@ internal class KotlinTokenStream(
      *
      * @param ch Current punctuation or operator character.
      * @return True when [ch] matched a known punctuation or operator token.
-     * @see [dispatchToken]
      */
     private fun readPunctuationOrOperator(ch: Char): Boolean {
         return when (ch) {
@@ -993,7 +1006,6 @@ internal class KotlinTokenStream(
      * Emits `{` and increments any active string-template brace nesting depth.
      *
      * @return Always true.
-     * @see [emitBraceClose]
      */
     private fun emitBraceOpen(): Boolean {
         consumeChar()
@@ -1007,7 +1019,6 @@ internal class KotlinTokenStream(
      * Emits `}` and decrements any active string-template brace nesting depth.
      *
      * @return Always true.
-     * @see [emitBraceOpen]
      */
     private fun emitBraceClose(): Boolean {
         consumeChar()
@@ -1022,7 +1033,6 @@ internal class KotlinTokenStream(
      *
      * @param tokenKind Token kind to emit.
      * @return Always true.
-     * @see [readPunctuationOrOperator]
      */
     private fun emitSingle(tokenKind: TokenKind): Boolean {
         consumeChar()
@@ -1035,7 +1045,6 @@ internal class KotlinTokenStream(
      *
      * @param singleKind Token kind for standalone `<` or `>`.
      * @return Always true.
-     * @see [readPunctuationOrOperator]
      */
     private fun emitRelational(singleKind: TokenKind): Boolean {
         consumeChar()
@@ -1052,7 +1061,6 @@ internal class KotlinTokenStream(
      * Emits `:` or `::`.
      *
      * @return Always true.
-     * @see [TokenKind]
      */
     private fun emitColon(): Boolean {
         consumeChar()
@@ -1070,7 +1078,6 @@ internal class KotlinTokenStream(
      * Emits `=`, `==`, or `===`.
      *
      * @return Always true.
-     * @see [TokenKind]
      */
     private fun emitEquals(): Boolean {
         consumeChar()
@@ -1090,7 +1097,6 @@ internal class KotlinTokenStream(
      * Emits `->` or `-` operator token.
      *
      * @return Always true.
-     * @see [TokenKind]
      */
     private fun emitDash(): Boolean {
         consumeChar()
@@ -1110,7 +1116,6 @@ internal class KotlinTokenStream(
      * @param expected Repeated operator character (`&` or `|`).
      * @param doubleKind Token kind for the doubled logical operator.
      * @return Always true.
-     * @see [TokenKind]
      */
     private fun emitLogical(expected: Char, doubleKind: TokenKind): Boolean {
         consumeChar()
@@ -1128,7 +1133,6 @@ internal class KotlinTokenStream(
      * Emits `.` or `..` range operator token.
      *
      * @return Always true.
-     * @see [TokenKind]
      */
     private fun emitDot(): Boolean {
         consumeChar()
@@ -1146,7 +1150,6 @@ internal class KotlinTokenStream(
      * Emits `?.`, `?:`, or standalone `?`.
      *
      * @return Always true.
-     * @see [TokenKind]
      */
     private fun emitQuestion(): Boolean {
         consumeChar()
@@ -1167,14 +1170,18 @@ internal class KotlinTokenStream(
      * Emits `!=`, `!==`, `!!`, or standalone `!`.
      *
      * @return Always true.
-     * @see [TokenKind]
      */
     private fun emitBang(): Boolean {
         consumeChar()
+        var tokenText = ""
         val resolved = if (peekChar() == '='.code) {
             consumeChar()
-            if (peekChar() == '='.code)
+            tokenText = if (peekChar() == '='.code) {
                 consumeChar()
+                "!=="
+            } else {
+                "!="
+            }
             TokenKind.OPERATOR
         } else if (peekChar() == '!'.code) {
             consumeChar()
@@ -1182,23 +1189,21 @@ internal class KotlinTokenStream(
         } else {
             TokenKind.BANG
         }
-        setToken(resolved, "")
+        setToken(resolved, tokenText)
         return true
     }
 
     /**
      * Consumes one character while updating [currentLine] across `\n`, `\r`, and `\r\n`.
-     *
-     * @see [scanStringBody]
      */
     private fun consumeNewlineAware() {
         val ch = consumeChar()
         if (ch == '\n'.code) {
-            currentLine++
+            advanceNewlineMetrics()
         } else if (ch == '\r'.code) {
             if (peekChar() == '\n'.code)
                 consumeChar()
-            currentLine++
+            advanceNewlineMetrics()
         }
     }
 
@@ -1206,7 +1211,6 @@ internal class KotlinTokenStream(
      * Returns the current unread character code without advancing [bufferPos], or `-1` at EOF.
      *
      * @return Next character code, or `-1` at EOF.
-     * @see [consumeChar]
      */
     private fun peekChar(): Int {
         if (bufferPos >= bufferLimit && !refillBuffer())
@@ -1219,7 +1223,6 @@ internal class KotlinTokenStream(
      *
      * @param lookahead Zero-based lookahead offset.
      * @return Character code at the lookahead position, or `-1` at EOF.
-     * @see [ensureAvailable]
      */
     private fun peekCharAt(lookahead: Int): Int {
         ensureAvailable(lookahead + 1)
@@ -1234,7 +1237,6 @@ internal class KotlinTokenStream(
      * Consumes and returns the next character code from [buffer], refilling if needed.
      *
      * @return Consumed character code, or `-1` at EOF.
-     * @see [peekChar]
      */
     private fun consumeChar(): Int {
         if (bufferPos >= bufferLimit && !refillBuffer())
@@ -1246,7 +1248,6 @@ internal class KotlinTokenStream(
      * Ensures at least [needed] unread characters remain in [buffer] when not at EOF.
      *
      * @param needed Required lookahead character count.
-     * @see [refillBuffer]
      */
     private fun ensureAvailable(needed: Int) {
         if (bufferLimit - bufferPos >= needed || eofReached)
@@ -1258,7 +1259,6 @@ internal class KotlinTokenStream(
      * Compacts unread characters and refills [buffer] from [reader], forwarding chunks to [onChunk].
      *
      * @return True when unread characters remain in [buffer].
-     * @see [KotlinTokenStream]
      */
     private fun refillBuffer(): Boolean {
         if (eofReached)
@@ -1290,7 +1290,6 @@ internal class KotlinTokenStream(
      *
      * @param ch Character to test.
      * @return True for letters or underscore.
-     * @see [isIdentifierPart]
      */
     private fun isIdentifierStart(ch: Char): Boolean =
         ch in 'a'..'z' ||
@@ -1303,7 +1302,6 @@ internal class KotlinTokenStream(
      *
      * @param ch Character to test.
      * @return True for letters, digits, or underscore.
-     * @see [isIdentifierStart]
      */
     private fun isIdentifierPart(ch: Char): Boolean =
         ch in 'a'..'z' ||
@@ -1319,7 +1317,6 @@ internal class KotlinTokenStream(
      * @param start Inclusive start index in [buf].
      * @param len Identifier character length.
      * @return Matched keyword [TokenKind], or [TokenKind.IDENTIFIER].
-     * @see [TokenKind]
      */
     private fun classifyKeywordChars(buf: CharArray, start: Int, len: Int): TokenKind =
         when (len) {
@@ -1344,7 +1341,6 @@ internal class KotlinTokenStream(
      * @param buf Source character buffer.
      * @param s Inclusive start index.
      * @return Matched keyword [TokenKind], or [TokenKind.IDENTIFIER].
-     * @see [classifyKeywordChars]
      */
     private fun classifyLen2(buf: CharArray, s: Int): TokenKind {
         val c0 = buf[s]
@@ -1366,7 +1362,6 @@ internal class KotlinTokenStream(
      * @param buf Source character buffer.
      * @param s Inclusive start index.
      * @return Matched keyword [TokenKind], or [TokenKind.IDENTIFIER].
-     * @see [classifyKeywordChars]
      */
     private fun classifyLen3(buf: CharArray, s: Int): TokenKind =
         when (buf[s]) {
@@ -1393,7 +1388,6 @@ internal class KotlinTokenStream(
      * @param buf Source character buffer.
      * @param s Inclusive start index.
      * @return Matched keyword [TokenKind], or [TokenKind.IDENTIFIER].
-     * @see [classifyKeywordChars]
      */
     private fun classifyLen4(buf: CharArray, s: Int): TokenKind =
         when (buf[s]) {
@@ -1423,7 +1417,6 @@ internal class KotlinTokenStream(
      * @param buf Source character buffer.
      * @param s Inclusive start index.
      * @return Matched keyword [TokenKind], or [TokenKind.IDENTIFIER].
-     * @see [classifyKeywordChars]
      */
     private fun classifyLen5(buf: CharArray, s: Int): TokenKind =
         when (buf[s]) {
@@ -1454,7 +1447,6 @@ internal class KotlinTokenStream(
      * @param buf Source character buffer.
      * @param s Inclusive start index.
      * @return Matched keyword [TokenKind], or [TokenKind.IDENTIFIER].
-     * @see [classifyKeywordChars]
      */
     private fun classifyLen6(buf: CharArray, s: Int): TokenKind =
         when (buf[s]) {
@@ -1479,7 +1471,6 @@ internal class KotlinTokenStream(
      * @param buf Source character buffer.
      * @param s Inclusive start index.
      * @return Matched keyword [TokenKind], or [TokenKind.IDENTIFIER].
-     * @see [classifyKeywordChars]
      */
     private fun classifyLen7(buf: CharArray, s: Int): TokenKind =
         when (buf[s]) {
@@ -1500,7 +1491,6 @@ internal class KotlinTokenStream(
      * @param buf Source character buffer.
      * @param s Inclusive start index.
      * @return Matched keyword [TokenKind], or [TokenKind.IDENTIFIER].
-     * @see [classifyKeywordChars]
      */
     private fun classifyLen8(buf: CharArray, s: Int): TokenKind =
         if (matches(buf, s, "continue"))
@@ -1514,7 +1504,6 @@ internal class KotlinTokenStream(
      * @param buf Source character buffer.
      * @param s Inclusive start index.
      * @return Matched keyword [TokenKind], or [TokenKind.IDENTIFIER].
-     * @see [classifyKeywordChars]
      */
     private fun classifyLen9(buf: CharArray, s: Int): TokenKind =
         when (buf[s]) {
@@ -1540,7 +1529,6 @@ internal class KotlinTokenStream(
      * @param start Inclusive start index in [buf].
      * @param expected Expected keyword string.
      * @return True when [expected] matches at [start].
-     * @see [classifyKeywordChars]
      */
     private fun matches(buf: CharArray, start: Int, expected: String): Boolean {
         for (i in expected.indices) {
@@ -1555,7 +1543,6 @@ internal class KotlinTokenStream(
      *
      * @param word Materialized identifier text.
      * @return Matched keyword [TokenKind], or [TokenKind.IDENTIFIER].
-     * @see [emitSpanningIdentifier]
      */
     private fun classifyKeyword(word: String): TokenKind =
         when (word) {

@@ -51,6 +51,21 @@ abstract class CheckStyleTask : DefaultTask() {
     abstract val chainedCallNewLine: Property<Boolean>
 
     @get:Input
+    abstract val indentation: Property<Boolean>
+
+    @get:Input
+    abstract val immutableValGetter: Property<Boolean>
+
+    @get:Input
+    abstract val mergeableIfReturn: Property<Boolean>
+
+    @get:Input
+    abstract val consecutiveFilter: Property<Boolean>
+
+    @get:Input
+    abstract val filterNotNull: Property<Boolean>
+
+    @get:Input
     abstract val maxConditionOperands: Property<Int>
 
     @get:Input
@@ -83,8 +98,6 @@ abstract class CheckStyleTask : DefaultTask() {
 
     /**
      * Scans Kotlin files for layout, explicit return type, and boolean condition-operand violations.
-     *
-     * @see [KotlinLinterEngine]
      */
     @TaskAction
     fun runCheck() {
@@ -109,6 +122,11 @@ abstract class CheckStyleTask : DefaultTask() {
             styleRedundantUnitReturnType = redundantUnitReturnType.get(),
             styleMethodReference = methodReference.get(),
             styleChainedCallNewLine = chainedCallNewLine.get(),
+            styleIndentation = indentation.get(),
+            styleImmutableValGetter = immutableValGetter.get(),
+            styleMergeableIfReturn = mergeableIfReturn.get(),
+            styleConsecutiveFilter = consecutiveFilter.get(),
+            styleFilterNotNull = filterNotNull.get(),
             styleMaxConditionOperands = maxConditionOperands.get(),
             styleSuffixes = suffixes.get()
         )

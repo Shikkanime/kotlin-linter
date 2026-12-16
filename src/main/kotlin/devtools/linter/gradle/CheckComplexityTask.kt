@@ -81,8 +81,6 @@ abstract class CheckComplexityTask : DefaultTask() {
 
     /**
      * Runs Sonar S3776 cognitive complexity analysis directly in-process in a single streaming pass.
-     *
-     * @see [KotlinLinterEngine]
      */
     @TaskAction
     fun runCheck() {

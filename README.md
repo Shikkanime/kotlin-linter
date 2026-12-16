@@ -14,8 +14,8 @@ buffered streaming pass (~20–40 ms on typical multi-module projects, < 100 ms 
   as well as cross-file unreferenced `internal`/`public` functions, excluding overrides, operators,
   abstract/interface contracts, `main`, test/framework entrypoints, and `@Suppress`.
 - **Documentation (`checkKDoc`)**: ensures non-`override`, non-test functions carry complete KDoc
-  (summary, `@param`, `@return` for non-`Unit` functions, `@see [Target]` markdown links), forbids
-  KDoc on properties/constants/enum entries/constructor properties, and excludes all test source sets
+  (summary, `@param`, `@return` for non-`Unit` functions), forbids `@see` tags and KDoc on
+  properties/constants/enum entries/constructor properties, and excludes all test source sets
   (`test`, `integrationTest`, `perfTest`, `testFixtures`).
 - **Constant Placement (`checkConstantOrder`)**: ensures constants (`const val`,
   `UPPER_SNAKE_CASE` `val`, and constant-bearing `companion object` blocks) are placed before
@@ -26,9 +26,11 @@ buffered streaming pass (~20–40 ms on typical multi-module projects, < 100 ms 
 - **Kotlin Style (`checkStyle`)**: enforces multi-line `if`/`else` layout, omits unnecessary `{}`
   on single-line `if`/`else` branches, `get()`/`set()` on new lines, expression body `=` starting
   on the following line with explicit return types (exempting `@Test`), forbids redundant `: Unit`
-  return types, callable/method references over `{ it.member }` lambdas, chained calls after the first
-  on new lines, and boolean condition operand limits (max 3 operands in `if`/`while`, one operand per
-  line past 3).
+  return types, 4-space indentation and block/brace alignment, immutable `val` initializers over
+  pure `get()` getters, merging consecutive `if (...) return` guards, single `.filter` calls,
+  `filterNotNull()`/`mapNotNull` over `.filter { it != null }`, callable/method references over
+  `{ it.member }` lambdas, chained calls after the first on new lines, and boolean condition operand
+  limits (max 3 operands in `if`/`while`, one operand per line past 3).
 - **Conventions (`checkConventions`)**: enforces `package` declarations, forbidden path segments,
   DTO conventions (`= null` defaults on nullable properties, one DTO class per file), `internal`
   top-level visibility on configured paths, test conventions (backtick names, `@DisplayName`, no return
@@ -95,8 +97,7 @@ kotlinLinter {
         includePrivate.set(true)
         requireReturn.set(true)
         requireReturnForUnit.set(false)
-        requireSee.set(true)
-        requireSeeMarkdownLink.set(true)
+        forbidSee.set(true)
         forbidOnProperties.set(true)
         excludeTestFiles.set(true)
         suffixes.set(setOf(".kt"))
@@ -122,6 +123,11 @@ kotlinLinter {
         redundantUnitReturnType.set(true)
         methodReference.set(true)
         chainedCallNewLine.set(true)
+        indentation.set(true)
+        immutableValGetter.set(true)
+        mergeableIfReturn.set(true)
+        consecutiveFilter.set(true)
+        filterNotNull.set(true)
         maxConditionOperands.set(3)
         suffixes.set(setOf(".kt"))
     }

@@ -41,7 +41,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      *
      * @param target Gradle project receiving the extension.
      * @return Configured [KotlinLinterExtension].
-     * @see [KotlinLinterExtension]
      */
     private fun createExtension(target: Project): KotlinLinterExtension {
         val extension = target.extensions.create(
@@ -63,7 +62,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      * Sets default conventions for complexity, line length, unused imports, and unused functions.
      *
      * @param extension Gradle extension instance to configure.
-     * @see [KotlinLinterExtension]
      */
     private fun configureCoreRuleConventions(extension: KotlinLinterExtension) {
         extension.complexity.enabled.convention(true)
@@ -87,15 +85,13 @@ class KotlinLinterPlugin : Plugin<Project> {
      * Sets default conventions for KDoc, constant order, and nested class order rules.
      *
      * @param extension Gradle extension instance to configure.
-     * @see [KotlinLinterExtension]
      */
     private fun configureDocAndOrderConventions(extension: KotlinLinterExtension) {
         extension.kdoc.enabled.convention(true)
         extension.kdoc.includePrivate.convention(true)
         extension.kdoc.requireReturn.convention(true)
         extension.kdoc.requireReturnForUnit.convention(false)
-        extension.kdoc.requireSee.convention(true)
-        extension.kdoc.requireSeeMarkdownLink.convention(true)
+        extension.kdoc.forbidSee.convention(true)
         extension.kdoc.forbidOnProperties.convention(true)
         extension.kdoc.excludeTestFiles.convention(true)
         extension.kdoc.suffixes.convention(LinterDefaults.KDOC_SUFFIXES)
@@ -111,7 +107,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      * Sets default conventions for style and project/test convention rules.
      *
      * @param extension Gradle extension instance to configure.
-     * @see [KotlinLinterExtension]
      */
     private fun configureStyleAndConventionDefaults(extension: KotlinLinterExtension) {
         extension.style.enabled.convention(true)
@@ -123,6 +118,11 @@ class KotlinLinterPlugin : Plugin<Project> {
         extension.style.redundantUnitReturnType.convention(true)
         extension.style.methodReference.convention(true)
         extension.style.chainedCallNewLine.convention(true)
+        extension.style.indentation.convention(true)
+        extension.style.immutableValGetter.convention(true)
+        extension.style.mergeableIfReturn.convention(true)
+        extension.style.consecutiveFilter.convention(true)
+        extension.style.filterNotNull.convention(true)
         extension.style.maxConditionOperands.convention(LinterDefaults.MAX_CONDITION_OPERANDS)
         extension.style.suffixes.convention(LinterDefaults.STYLE_SUFFIXES)
 
@@ -148,7 +148,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      * @param target Gradle project receiving the task.
      * @param extension Shared plugin extension providing default task inputs.
      * @return Registered [CheckComplexityTask] provider.
-     * @see [CheckComplexityTask]
      */
     private fun registerComplexityTask(
         target: Project,
@@ -176,7 +175,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      * @param target Gradle project receiving the task.
      * @param extension Shared plugin extension providing default task inputs.
      * @return Registered [CheckLineLengthTask] provider.
-     * @see [CheckLineLengthTask]
      */
     private fun registerLineLengthTask(
         target: Project,
@@ -203,7 +201,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      * @param target Gradle project receiving the task.
      * @param extension Shared plugin extension providing default task inputs.
      * @return Registered [CheckUnusedImportsTask] provider.
-     * @see [CheckUnusedImportsTask]
      */
     private fun registerUnusedImportsTask(
         target: Project,
@@ -228,7 +225,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      * @param target Gradle project receiving the task.
      * @param extension Shared plugin extension providing default task inputs.
      * @return Registered [CheckUnusedFunctionsTask] provider.
-     * @see [CheckUnusedFunctionsTask]
      */
     private fun registerUnusedFunctionsTask(
         target: Project,
@@ -256,7 +252,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      * @param target Gradle project receiving the task.
      * @param extension Shared plugin extension providing default task inputs.
      * @return Registered [CheckKDocTask] provider.
-     * @see [CheckKDocTask]
      */
     private fun registerKDocTask(
         target: Project,
@@ -271,8 +266,7 @@ class KotlinLinterPlugin : Plugin<Project> {
             task.includePrivate.convention(extension.kdoc.includePrivate)
             task.requireReturn.convention(extension.kdoc.requireReturn)
             task.requireReturnForUnit.convention(extension.kdoc.requireReturnForUnit)
-            task.requireSee.convention(extension.kdoc.requireSee)
-            task.requireSeeMarkdownLink.convention(extension.kdoc.requireSeeMarkdownLink)
+            task.forbidSee.convention(extension.kdoc.forbidSee)
             task.forbidOnProperties.convention(extension.kdoc.forbidOnProperties)
             task.excludeTestFiles.convention(extension.kdoc.excludeTestFiles)
             task.excludedDirectories.convention(extension.excludedDirectories)
@@ -288,7 +282,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      * @param target Gradle project receiving the task.
      * @param extension Shared plugin extension providing default task inputs.
      * @return Registered [CheckConstantOrderTask] provider.
-     * @see [CheckConstantOrderTask]
      */
     private fun registerConstantOrderTask(
         target: Project,
@@ -313,7 +306,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      * @param target Gradle project receiving the task.
      * @param extension Shared plugin extension providing default task inputs.
      * @return Registered [CheckNestedClassOrderTask] provider.
-     * @see [CheckNestedClassOrderTask]
      */
     private fun registerNestedClassOrderTask(
         target: Project,
@@ -341,7 +333,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      * @param target Gradle project receiving the task.
      * @param extension Shared plugin extension providing default task inputs.
      * @return Registered [CheckStyleTask] provider.
-     * @see [CheckStyleTask]
      */
     private fun registerStyleTask(
         target: Project,
@@ -361,6 +352,11 @@ class KotlinLinterPlugin : Plugin<Project> {
             task.redundantUnitReturnType.convention(extension.style.redundantUnitReturnType)
             task.methodReference.convention(extension.style.methodReference)
             task.chainedCallNewLine.convention(extension.style.chainedCallNewLine)
+            task.indentation.convention(extension.style.indentation)
+            task.immutableValGetter.convention(extension.style.immutableValGetter)
+            task.mergeableIfReturn.convention(extension.style.mergeableIfReturn)
+            task.consecutiveFilter.convention(extension.style.consecutiveFilter)
+            task.filterNotNull.convention(extension.style.filterNotNull)
             task.maxConditionOperands.convention(extension.style.maxConditionOperands)
             task.excludedDirectories.convention(extension.excludedDirectories)
             task.failOnViolation.convention(extension.failOnViolation)
@@ -375,7 +371,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      * @param target Gradle project receiving the task.
      * @param extension Shared plugin extension providing default task inputs.
      * @return Registered [CheckConventionsTask] provider.
-     * @see [CheckConventionsTask]
      */
     private fun registerConventionsTask(
         target: Project,
@@ -412,7 +407,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      * @param target Gradle project receiving the task.
      * @param extension Shared plugin extension providing default task inputs.
      * @return Registered [LintKotlinTask] provider.
-     * @see [LintKotlinTask]
      */
     private fun registerCombinedLintTask(
         target: Project,
@@ -442,7 +436,6 @@ class KotlinLinterPlugin : Plugin<Project> {
      *
      * @param task Target combined lint task.
      * @param extension Plugin extension supplying convention values.
-     * @see [LintKotlinTask]
      */
     private fun wireCoreTaskInputs(task: LintKotlinTask, extension: KotlinLinterExtension) {
         task.complexityEnabled.convention(extension.complexity.enabled)
@@ -464,15 +457,13 @@ class KotlinLinterPlugin : Plugin<Project> {
      *
      * @param task Target combined lint task.
      * @param extension Plugin extension supplying convention values.
-     * @see [LintKotlinTask]
      */
     private fun wireExtendedTaskInputs(task: LintKotlinTask, extension: KotlinLinterExtension) {
         task.kdocEnabled.convention(extension.kdoc.enabled)
         task.kdocIncludePrivate.convention(extension.kdoc.includePrivate)
         task.kdocRequireReturn.convention(extension.kdoc.requireReturn)
         task.kdocRequireReturnForUnit.convention(extension.kdoc.requireReturnForUnit)
-        task.kdocRequireSee.convention(extension.kdoc.requireSee)
-        task.kdocRequireSeeMarkdownLink.convention(extension.kdoc.requireSeeMarkdownLink)
+        task.kdocForbidSee.convention(extension.kdoc.forbidSee)
         task.kdocForbidOnProperties.convention(extension.kdoc.forbidOnProperties)
         task.kdocExcludeTestFiles.convention(extension.kdoc.excludeTestFiles)
         task.kdocSuffixes.convention(extension.kdoc.suffixes)
@@ -489,6 +480,11 @@ class KotlinLinterPlugin : Plugin<Project> {
         task.styleRedundantUnitReturnType.convention(extension.style.redundantUnitReturnType)
         task.styleMethodReference.convention(extension.style.methodReference)
         task.styleChainedCallNewLine.convention(extension.style.chainedCallNewLine)
+        task.styleIndentation.convention(extension.style.indentation)
+        task.styleImmutableValGetter.convention(extension.style.immutableValGetter)
+        task.styleMergeableIfReturn.convention(extension.style.mergeableIfReturn)
+        task.styleConsecutiveFilter.convention(extension.style.consecutiveFilter)
+        task.styleFilterNotNull.convention(extension.style.filterNotNull)
         task.styleMaxConditionOperands.convention(extension.style.maxConditionOperands)
         task.styleSuffixes.convention(extension.style.suffixes)
         task.conventionsEnabled.convention(extension.conventions.enabled)

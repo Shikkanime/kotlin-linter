@@ -78,7 +78,6 @@ internal class UnusedImportTracker(private val displayPath: String) {
      * @param line One-based line number of the `import` keyword.
      * @param importPath Full dot-separated import path (plus alias if present).
      * @param simpleName Simple identifier name brought into scope (or alias).
-     * @see [UnusedImportViolation]
      */
     fun addImport(line: Int, importPath: String, simpleName: String) {
         if (simpleName.isEmpty() || simpleName in KOTLIN_OPERATOR_CONVENTIONS)
@@ -100,7 +99,6 @@ internal class UnusedImportTracker(private val displayPath: String) {
      * Marks any pending import matching the current token text as used without allocating a [String].
      *
      * @param tokens Token stream positioned on an identifier token.
-     * @see [KotlinTokenStream]
      */
     fun markUsedFromToken(tokens: KotlinTokenStream) {
         if (remainingUnused <= 0)
@@ -131,7 +129,6 @@ internal class UnusedImportTracker(private val displayPath: String) {
      * @param buffer Character array containing the referenced identifier.
      * @param start Inclusive start index in [buffer].
      * @param length Character count of the referenced identifier.
-     * @see [UnusedImportTracker]
      */
     fun markUsedFromChars(buffer: CharArray, start: Int, length: Int) {
         if (remainingUnused <= 0)
@@ -157,7 +154,6 @@ internal class UnusedImportTracker(private val displayPath: String) {
      * Produces all unused (and duplicate) import violations recorded in this file.
      *
      * @return Ordered list of [UnusedImportViolation] entries.
-     * @see [UnusedImportViolation]
      */
     fun finish(): List<UnusedImportViolation> {
         val list = entries ?: return emptyList()
@@ -177,7 +173,6 @@ internal class UnusedImportTracker(private val displayPath: String) {
      * Rebuilds [unusedLengthMask] from all remaining unused imports in [list].
      *
      * @param list Registered import entries for the current file.
-     * @see [lengthBit]
      */
     private fun recomputeLengthMask(list: ArrayList<ImportEntry>) {
         var mask = 0L
@@ -196,7 +191,6 @@ internal class UnusedImportTracker(private val displayPath: String) {
      * @param start Inclusive start index in [buffer].
      * @param length Character count to compare.
      * @return True when the character slice matches [expected] exactly.
-     * @see [markUsedFromChars]
      */
     private fun matchesChars(expected: String, buffer: CharArray, start: Int, length: Int): Boolean {
         if (expected.length != length)
@@ -213,7 +207,6 @@ internal class UnusedImportTracker(private val displayPath: String) {
      *
      * @param length Identifier character length.
      * @return Single-bit mask corresponding to `length mod 64`.
-     * @see [UnusedImportTracker]
      */
     private fun lengthBit(length: Int): Long =
         1L shl (length and 63)
@@ -228,7 +221,6 @@ internal class FunctionUsageTracker {
      * Records a declared function candidate for unused-function verification.
      *
      * @param declaration Metadata describing the declared function.
-     * @see [DeclaredFunction]
      */
     fun addDeclaration(declaration: DeclaredFunction) {
         if (declaration.isPrivate) {
@@ -248,7 +240,6 @@ internal class FunctionUsageTracker {
      * Records a function call, infix call, or callable-reference identifier observed in code.
      *
      * @param name Simple identifier name being invoked or referenced.
-     * @see [FunctionUsageTracker]
      */
     fun recordCall(name: String) {
         if (name.isEmpty())
@@ -263,7 +254,6 @@ internal class FunctionUsageTracker {
      * Resolves file-local unused `private` functions immediately within the declaring file.
      *
      * @return Ordered list of unused private [UnusedFunctionViolation] entries.
-     * @see [UnusedFunctionViolation]
      */
     fun findUnusedPrivateFunctions(): List<UnusedFunctionViolation> {
         val privates = privateDeclarations ?: return emptyList()
@@ -291,7 +281,6 @@ internal class FunctionUsageTracker {
      * Returns all non-private function declarations discovered in this file for cross-file resolution.
      *
      * @return List of non-private [DeclaredFunction] candidates.
-     * @see [DeclaredFunction]
      */
     fun nonPrivateDeclarations(): List<DeclaredFunction> =
         sharedDeclarations ?: emptyList()
@@ -300,7 +289,6 @@ internal class FunctionUsageTracker {
      * Returns all callable names referenced from this file for cross-file resolution.
      *
      * @return Set of called or referenced function names.
-     * @see [FunctionUsageTracker]
      */
     fun referencedCallNames(): Set<String> =
         calledNames ?: emptySet()

@@ -23,7 +23,6 @@ internal object ForbiddenPatternCompiler {
      *
      * @param specs Raw pattern specifications from the lint request.
      * @return Compiled token-sequence patterns with precomputed KMP failure tables.
-     * @see [ForbiddenPatternSpec]
      */
     fun compileAll(specs: List<ForbiddenPatternSpec>): List<CompiledForbiddenPattern> {
         if (specs.isEmpty())
@@ -43,7 +42,6 @@ internal object ForbiddenPatternCompiler {
      * @param compiled Precompiled patterns for the current lint run.
      * @param displayPath Relative display path of the file being analyzed.
      * @return Subset of [compiled] active for [displayPath].
-     * @see [TokenPatternMatcher]
      */
     fun filterForPath(
         compiled: List<CompiledForbiddenPattern>,
@@ -68,7 +66,6 @@ internal object ForbiddenPatternCompiler {
      *
      * @param spec Raw pattern specification.
      * @return Compiled pattern, or null if [spec] contains no tokens.
-     * @see [compileAll]
      */
     private fun compileSingle(spec: ForbiddenPatternSpec): CompiledForbiddenPattern? {
         val stream = KotlinTokenStream(StringReader(spec.pattern))
@@ -92,7 +89,6 @@ internal object ForbiddenPatternCompiler {
      *
      * @param steps Token steps representing the pattern.
      * @return Precomputed failure transition indices.
-     * @see [TokenPatternMatcher]
      */
     private fun buildFailureTable(steps: Array<PatternStep>): IntArray {
         val failure = IntArray(steps.size)
@@ -119,7 +115,6 @@ internal object ForbiddenPatternCompiler {
      * @param spec Pattern specification with inclusion and exclusion prefixes.
      * @param displayPath Relative file display path.
      * @return True when [displayPath] matches [spec]'s path filters.
-     * @see [filterForPath]
      */
     private fun appliesToPath(spec: ForbiddenPatternSpec, displayPath: String): Boolean {
         if (matchesAnyPrefix(displayPath, spec.excludePathPrefixes))
@@ -135,7 +130,6 @@ internal object ForbiddenPatternCompiler {
      * @param path Relative file display path.
      * @param prefixes Candidate path prefixes.
      * @return True when at least one prefix matches [path].
-     * @see [appliesToPath]
      */
     private fun matchesAnyPrefix(path: String, prefixes: Set<String>): Boolean {
         for (prefix in prefixes) {
@@ -157,7 +151,6 @@ internal class TokenPatternMatcher(
      * Advances all active KMP pattern automata against the current token in [tokens].
      *
      * @param tokens Token stream positioned on the newly read token.
-     * @see [CompiledForbiddenPattern]
      */
     fun onToken(tokens: KotlinTokenStream) {
         for (index in patterns.indices)
@@ -168,7 +161,6 @@ internal class TokenPatternMatcher(
      * Returns all forbidden token-sequence violations observed in the file.
      *
      * @return Ordered list of [ConventionViolation] findings.
-     * @see [ConventionViolation]
      */
     fun finish(): List<ConventionViolation> =
         collected ?: emptyList()
@@ -178,7 +170,6 @@ internal class TokenPatternMatcher(
      *
      * @param index Pattern index in [patterns].
      * @param tokens Token stream positioned on the current token.
-     * @see [onToken]
      */
     private fun stepPattern(index: Int, tokens: KotlinTokenStream) {
         val pattern = patterns[index]
@@ -201,7 +192,6 @@ internal class TokenPatternMatcher(
      * @param step Expected token step.
      * @param tokens Token stream positioned on the current token.
      * @return True when kind and optional text match.
-     * @see [stepPattern]
      */
     private fun matchesStep(step: PatternStep, tokens: KotlinTokenStream): Boolean {
         if (tokens.kind != step.kind)
@@ -215,7 +205,6 @@ internal class TokenPatternMatcher(
      *
      * @param spec Matched pattern specification.
      * @param line One-based line number where the match completed.
-     * @see [ConventionViolation]
      */
     private fun recordMatch(spec: ForbiddenPatternSpec, line: Int) {
         val target = collected

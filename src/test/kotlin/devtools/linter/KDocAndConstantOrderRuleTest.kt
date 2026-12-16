@@ -447,4 +447,46 @@ class KDocAndConstantOrderRuleTest {
             findings
         )
     }
+
+    @Test
+    @DisplayName("validates bodyless interface method KDoc before lookahead reads the next method KDoc")
+    fun `validates bodyless interface method KDoc before lookahead reads the next method KDoc`() {
+        val dir = workspaceDir.resolve("interface-kdoc-lookahead")
+            .createDirectories()
+        dir.resolve("Contracts.kt")
+            .writeText(
+            """
+            package demo
+
+            /**
+             * Sample interface with consecutive bodyless methods.
+             */
+            interface Contracts {
+                /**
+                 * First contract method.
+                 *
+                 * @param firstArg First argument.
+                 */
+                fun first(firstArg: Int)
+
+                /**
+                 * Second contract method.
+                 *
+                 * @param secondArg Second argument.
+                 * @return Derived result.
+                 */
+                fun second(secondArg: String): Boolean
+            }
+            """.trimIndent()
+        )
+
+        val summary = KotlinLinterEngine.lintPaths(
+            roots = listOf(dir),
+            baseDirectory = dir,
+            request = LintRequest.none()
+                .copy(kdocEnabled = true)
+        )
+
+        assertEquals(emptyList<Any>(), summary.kdocViolations)
+    }
 }

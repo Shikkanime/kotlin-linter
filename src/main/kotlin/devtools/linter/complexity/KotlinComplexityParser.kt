@@ -397,6 +397,7 @@ internal class KotlinComplexityParser(
     private val paramNamesScratch: ArrayList<String> = REUSABLE_PARAM_NAMES.get()
         .also(ArrayList<String>::clear)
     private val signatureInfo = SignatureInfo()
+    private val functionKDocSnapshot = KDocBuffer()
     private val methodRefTracker: LambdaMethodReferenceTracker? =
         if (styleOptions.enabled && (styleOptions.methodReference || styleOptions.filterNotNull))
             LambdaMethodReferenceTracker()
@@ -2108,6 +2109,8 @@ internal class KotlinComplexityParser(
         val needsKDocCheck = shouldValidateKDoc(state, fnName)
         val hasAttachedKDoc = needsKDocCheck &&
             tokens.kdocBuffer?.isAttachedTo(state.startTokenIndex) == true
+        if (hasAttachedKDoc)
+            functionKDocSnapshot.copyFrom(tokens.kdocBuffer)
         val hasForbiddenSee = hasForbiddenAttachedSee(needsKDocCheck, state)
 
         paramNamesScratch.clear()
@@ -2407,7 +2410,7 @@ internal class KotlinComplexityParser(
             collector.addKDoc(KDocViolation(displayPath, qualifiedName, funLine, KDocBuffer.MISSING_KDOC))
             return
         }
-        val violation = tokens.kdocBuffer?.validate(
+        val violation = functionKDocSnapshot.validate(
             path = displayPath,
             qualifiedName = qualifiedName,
             line = funLine,

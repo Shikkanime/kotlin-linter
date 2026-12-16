@@ -73,6 +73,24 @@ internal class KDocBuffer {
     }
 
     /**
+     * Copies captured KDoc metadata from [other] into this reusable buffer before lookahead advances.
+     *
+     * @param other Source [KDocBuffer] holding the declaration's attached KDoc metadata.
+     */
+    fun copyFrom(other: KDocBuffer) {
+        present = other.present
+        attachedTokenIndex = other.attachedTokenIndex
+        hasSummary = other.hasSummary
+        hasReturn = other.hasReturn
+        hasSee = other.hasSee
+        seenAnyTag = other.seenAnyTag
+        documentedParams.clear()
+        for (i in 0 until other.documentedParams.size)
+            documentedParams.add(other.documentedParams[i])
+        lineScratch.setLength(0)
+    }
+
+    /**
      * Checks whether a KDoc block comment immediately precedes the declaration at [tokenIndex].
      *
      * @param tokenIndex Monotonic index of the first token of a declaration.

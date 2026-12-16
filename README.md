@@ -25,14 +25,15 @@ buffered streaming pass (~20–40 ms on typical multi-module projects, < 100 ms 
   enclosing container.
 - **Kotlin Style (`checkStyle`)**: enforces multi-line `if`/`else` layout, omits unnecessary `{}`
   on single-line `if`/`else` branches, `get()`/`set()` on new lines, expression body `=` starting
-  on the following line with explicit return types, callable/method references over `{ it.member }`
-  lambdas, chained calls after the first on new lines, and boolean condition operand limits (max 3
-  operands in `if`/`while`, one operand per line past 3).
+  on the following line with explicit return types (exempting `@Test`), forbids redundant `: Unit`
+  return types, callable/method references over `{ it.member }` lambdas, chained calls after the first
+  on new lines, and boolean condition operand limits (max 3 operands in `if`/`while`, one operand per
+  line past 3).
 - **Conventions (`checkConventions`)**: enforces `package` declarations, forbidden path segments,
   DTO conventions (`= null` defaults on nullable properties, one DTO class per file), `internal`
-  top-level visibility on configured paths, test conventions (backtick names, `@DisplayName`,
-  `@ExtendWith(MockKExtension::class)`, no direct `mockk()` outside builders), and configurable
-  token-sequence forbidden patterns.
+  top-level visibility on configured paths, test conventions (backtick names, `@DisplayName`, no return
+  type on `@Test` methods, `@ExtendWith(MockKExtension::class)`, no direct `mockk()` outside builders),
+  and configurable token-sequence forbidden patterns.
 
 Designed to be embedded via Gradle `includeBuild` or extracted into its own Git repository and
 mounted as a Git submodule across multiple projects.
@@ -118,6 +119,7 @@ kotlinLinter {
         accessorNewLine.set(true)
         expressionBodyNewLine.set(true)
         explicitReturnType.set(true)
+        redundantUnitReturnType.set(true)
         methodReference.set(true)
         chainedCallNewLine.set(true)
         maxConditionOperands.set(3)
@@ -133,6 +135,7 @@ kotlinLinter {
         requireDisplayName.set(true)
         requireMockKExtension.set(true)
         forbidDirectMockK.set(true)
+        forbidTestReturnType.set(true)
         // forbiddenPathSegments.add("/kotlin/com/example/")
         // internalPaths.add("database/src/main/kotlin/entities/")
         // forbid("no-legacy-api", "LegacyApi.call", message = "Use NewApi instead.")

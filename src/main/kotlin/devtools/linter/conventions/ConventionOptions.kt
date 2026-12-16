@@ -13,5 +13,6 @@ internal data class ConventionOptions(
     val requireBacktickTestNames: Boolean = true,
     val requireDisplayName: Boolean = true,
     val requireMockKExtension: Boolean = true,
-    val forbidDirectMockK: Boolean = true
+    val forbidDirectMockK: Boolean = true,
+    val forbidTestReturnType: Boolean = true
 )

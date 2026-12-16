@@ -130,6 +130,9 @@ abstract class LintKotlinTask : DefaultTask() {
     abstract val styleExplicitReturnType: Property<Boolean>
 
     @get:Input
+    abstract val styleRedundantUnitReturnType: Property<Boolean>
+
+    @get:Input
     abstract val styleMethodReference: Property<Boolean>
 
     @get:Input
@@ -173,6 +176,9 @@ abstract class LintKotlinTask : DefaultTask() {
 
     @get:Input
     abstract val conventionsForbidDirectMockK: Property<Boolean>
+
+    @get:Input
+    abstract val conventionsForbidTestReturnType: Property<Boolean>
 
     @get:Input
     abstract val conventionsForbiddenPatterns: ListProperty<ForbiddenPatternSpec>
@@ -487,6 +493,7 @@ abstract class LintKotlinTask : DefaultTask() {
             styleAccessorNewLine = styleAccessorNewLine.get(),
             styleExpressionBodyNewLine = styleExpressionBodyNewLine.get(),
             styleExplicitReturnType = styleExplicitReturnType.get(),
+            styleRedundantUnitReturnType = styleRedundantUnitReturnType.get(),
             styleMethodReference = styleMethodReference.get(),
             styleChainedCallNewLine = styleChainedCallNewLine.get(),
             styleMaxConditionOperands = styleMaxConditionOperands.get(),
@@ -502,6 +509,7 @@ abstract class LintKotlinTask : DefaultTask() {
             conventionsRequireDisplayName = conventionsRequireDisplayName.get(),
             conventionsRequireMockKExtension = conventionsRequireMockKExtension.get(),
             conventionsForbidDirectMockK = conventionsForbidDirectMockK.get(),
+            conventionsForbidTestReturnType = conventionsForbidTestReturnType.get(),
             conventionsForbiddenPatterns = conventionsForbiddenPatterns.get(),
             conventionsSuffixes = conventionsSuffixes.get(),
             excludedDirectories = excludedDirectories.get()

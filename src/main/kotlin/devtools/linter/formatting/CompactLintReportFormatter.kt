@@ -109,6 +109,7 @@ object CompactLintReportFormatter {
         "chained-call-newline",
         "expression-body-newline",
         "explicit-return-type",
+        "redundant-unit-return-type",
         "if-else-layout",
         "if-else-braces",
         "accessor-newline",
@@ -117,6 +118,7 @@ object CompactLintReportFormatter {
         "test-direct-mockk",
         "test-backtick-name",
         "test-display-name",
+        "test-return-type",
         "test-mockk-extension"
     )
 
@@ -133,6 +135,7 @@ object CompactLintReportFormatter {
         "accessor-newline" to "place get()/set() accessors on a new line",
         "expression-body-newline" to "start '= expression' on the following line",
         "explicit-return-type" to "declare an explicit return type on '= expression'",
+        "redundant-unit-return-type" to "omit explicit ': Unit' return type (use a block body if needed)",
         "condition-operands" to "max 3 boolean operands in if/while; 1 per line past 3",
         "method-reference" to "use a callable/method reference instead of a lambda",
         "chained-call-newline" to "break chained calls after the first onto new lines",
@@ -143,6 +146,7 @@ object CompactLintReportFormatter {
         "internal-visibility" to "mark top-level declaration as internal",
         "test-backtick-name" to "use a backtick sentence name on @Test",
         "test-display-name" to "annotate @Test and @Nested with @DisplayName",
+        "test-return-type" to "do not declare a return type on @Test methods",
         "test-mockk-extension" to "annotate test class with @ExtendWith(MockKExtension::class)",
         "test-direct-mockk" to "use a *MockKBuilder instead of calling mockk() directly"
     )

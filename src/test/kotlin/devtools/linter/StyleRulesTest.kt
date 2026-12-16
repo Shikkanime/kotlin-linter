@@ -483,4 +483,69 @@ class StyleRulesTest {
             chainViolations.map(StyleViolation::line)
         )
     }
+
+    @Test
+    @DisplayName("forbids explicit Unit return types and exempts @Test from explicit-return-type")
+    fun `forbids explicit Unit return types and exempts Test from explicit return type`() {
+        val dir = workspaceDir.resolve("unit-returns")
+            .createDirectories()
+        dir.resolve("UnitSamples.kt")
+            .writeText(
+                """
+                package demo
+
+                interface Api {
+                    fun ping(): Unit
+                }
+
+                class UnitSamples {
+                    fun blockUnit(): Unit {
+                        println("ok")
+                    }
+
+                    fun exprUnit(): Unit =
+                        println("ok")
+
+                    fun nullableUnit(): Unit? =
+                        null
+
+                    fun fnReturn(): () -> Unit =
+                        { println("ok") }
+
+                    fun validBlock() {
+                        println("ok")
+                    }
+
+                    @Suppress("redundant-unit-return-type")
+                    fun suppressedUnit(): Unit {}
+
+                    @Test
+                    fun `test expr body`() =
+                        println("ok")
+
+                    @ParameterizedTest
+                    fun `param expr`(x: Int) =
+                        x + 1
+                }
+                """.trimIndent()
+            )
+
+        val summary = KotlinLinterEngine.lintPaths(
+            roots = listOf(dir),
+            baseDirectory = dir,
+            request = LintRequest.none()
+                .copy(styleEnabled = true)
+        )
+
+        val pairs = summary.styleViolations.map { it.line to it.rule }
+        assertEquals(
+            listOf(
+                4 to "redundant-unit-return-type",
+                8 to "redundant-unit-return-type",
+                12 to "redundant-unit-return-type",
+                33 to "explicit-return-type"
+            ),
+            pairs
+        )
+    }
 }

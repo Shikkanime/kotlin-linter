@@ -61,6 +61,7 @@ abstract class StyleRuleConfig {
     abstract val accessorNewLine: Property<Boolean>
     abstract val expressionBodyNewLine: Property<Boolean>
     abstract val explicitReturnType: Property<Boolean>
+    abstract val redundantUnitReturnType: Property<Boolean>
     abstract val methodReference: Property<Boolean>
     abstract val chainedCallNewLine: Property<Boolean>
     abstract val maxConditionOperands: Property<Int>
@@ -79,6 +80,7 @@ abstract class ConventionsRuleConfig {
     abstract val requireDisplayName: Property<Boolean>
     abstract val requireMockKExtension: Property<Boolean>
     abstract val forbidDirectMockK: Property<Boolean>
+    abstract val forbidTestReturnType: Property<Boolean>
     abstract val forbiddenPatterns: ListProperty<ForbiddenPatternSpec>
     abstract val suffixes: SetProperty<String>
 

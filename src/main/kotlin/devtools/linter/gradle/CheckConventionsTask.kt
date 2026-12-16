@@ -58,6 +58,9 @@ abstract class CheckConventionsTask : DefaultTask() {
     abstract val forbidDirectMockK: Property<Boolean>
 
     @get:Input
+    abstract val forbidTestReturnType: Property<Boolean>
+
+    @get:Input
     abstract val forbiddenPatterns: ListProperty<ForbiddenPatternSpec>
 
     @get:Input
@@ -118,6 +121,7 @@ abstract class CheckConventionsTask : DefaultTask() {
                 conventionsRequireDisplayName = requireDisplayName.get(),
                 conventionsRequireMockKExtension = requireMockKExtension.get(),
                 conventionsForbidDirectMockK = forbidDirectMockK.get(),
+                conventionsForbidTestReturnType = forbidTestReturnType.get(),
                 conventionsForbiddenPatterns = forbiddenPatterns.get(),
                 conventionsSuffixes = suffixes.get()
             )

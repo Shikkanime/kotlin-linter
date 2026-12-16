@@ -42,6 +42,9 @@ abstract class CheckStyleTask : DefaultTask() {
     abstract val explicitReturnType: Property<Boolean>
 
     @get:Input
+    abstract val redundantUnitReturnType: Property<Boolean>
+
+    @get:Input
     abstract val methodReference: Property<Boolean>
 
     @get:Input
@@ -103,6 +106,7 @@ abstract class CheckStyleTask : DefaultTask() {
             styleAccessorNewLine = accessorNewLine.get(),
             styleExpressionBodyNewLine = expressionBodyNewLine.get(),
             styleExplicitReturnType = explicitReturnType.get(),
+            styleRedundantUnitReturnType = redundantUnitReturnType.get(),
             styleMethodReference = methodReference.get(),
             styleChainedCallNewLine = chainedCallNewLine.get(),
             styleMaxConditionOperands = maxConditionOperands.get(),

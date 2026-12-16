@@ -57,6 +57,7 @@ internal class KotlinComplexityParser(
         var isConst: Boolean = false,
         var isTestAnnotated: Boolean = false,
         var isTestMethodAnnotated: Boolean = false,
+        var hasAtTestAnnotation: Boolean = false,
         var isNestedTestAnnotated: Boolean = false,
         var hasDisplayName: Boolean = false,
         var hasMockKExtension: Boolean = false,
@@ -85,6 +86,7 @@ internal class KotlinComplexityParser(
     private data class SignatureInfo(
         var bodyStart: TokenKind = TokenKind.EOF,
         var hasExplicitReturnType: Boolean = false,
+        var isExplicitUnitReturn: Boolean = false,
         var isUnitReturn: Boolean = false
     )
 
@@ -1166,6 +1168,7 @@ internal class KotlinComplexityParser(
         state.isConst = false
         state.isTestAnnotated = false
         state.isTestMethodAnnotated = false
+        state.hasAtTestAnnotation = false
         state.isNestedTestAnnotated = false
         state.hasDisplayName = false
         state.hasMockKExtension = false
@@ -1831,6 +1834,7 @@ internal class KotlinComplexityParser(
         }
         val bodyStart = seekFunctionBodyStart()
         signatureInfo.bodyStart = bodyStart
+        signatureInfo.isExplicitUnitReturn = explicitUnit
         val implicitBlockUnit = !signatureInfo.hasExplicitReturnType && bodyStart != TokenKind.EQ
         signatureInfo.isUnitReturn = explicitUnit || implicitBlockUnit || fnName == "main"
     }
@@ -1870,11 +1874,19 @@ internal class KotlinComplexityParser(
         qualifiedName: String,
         funLine: Int
     ) {
-        if (isMissingExplicitReturnType(state.suppressed)) {
+        if (isMissingExplicitReturnType(state)) {
             collector.addStyle(
                 "explicit-return-type",
                 funLine,
                 "Function '$qualifiedName' must declare an explicit return type."
+            )
+        }
+        if (isRedundantUnitReturnType(state.suppressed)) {
+            collector.addStyle(
+                "redundant-unit-return-type",
+                funLine,
+                "Function '$qualifiedName' must not declare an explicit ': Unit' return type; " +
+                    "omit it and use a block body if needed."
             )
         }
         checkTopLevelInternalConvention(
@@ -1890,18 +1902,33 @@ internal class KotlinComplexityParser(
     /**
      * Returns whether an expression-body function illegally omits an explicit return type.
      *
-     * @param suppressed True when annotated with `@Suppress`.
+     * @param state Pending declaration state.
      * @return True when `explicit-return-type` violation should be emitted.
      * @see [StyleOptions]
      */
-    private fun isMissingExplicitReturnType(suppressed: Boolean): Boolean {
-        if (!styleOptions.enabled || !styleOptions.explicitReturnType || suppressed)
+    private fun isMissingExplicitReturnType(state: DeclarationState): Boolean {
+        if (!styleOptions.enabled || !styleOptions.explicitReturnType || state.suppressed)
+            return false
+        if (state.hasAtTestAnnotation)
             return false
         return signatureInfo.bodyStart == TokenKind.EQ && !signatureInfo.hasExplicitReturnType
     }
 
     /**
-     * Verifies backticked names and `@DisplayName` annotations on JUnit test methods.
+     * Returns whether a function illegally declares an explicit `: Unit` return type.
+     *
+     * @param suppressed True when annotated with `@Suppress`.
+     * @return True when `redundant-unit-return-type` violation should be emitted.
+     * @see [StyleOptions]
+     */
+    private fun isRedundantUnitReturnType(suppressed: Boolean): Boolean {
+        if (!styleOptions.enabled || !styleOptions.redundantUnitReturnType || suppressed)
+            return false
+        return signatureInfo.isExplicitUnitReturn
+    }
+
+    /**
+     * Verifies backticked names, `@DisplayName`, and return types on JUnit test methods.
      *
      * @param state Pending declaration state.
      * @param fnNameBacktick True when the test method name used backticks.
@@ -1933,6 +1960,32 @@ internal class KotlinComplexityParser(
                 "Test method '$qualifiedName' must be annotated with @DisplayName."
             )
         }
+        if (shouldReportTestReturnType(state)) {
+            collector.addConvention(
+                "test-return-type",
+                funLine,
+                "Test method '$qualifiedName' annotated with @Test must not declare a return type."
+            )
+        }
+    }
+
+    /**
+     * Returns whether a `@Test` method illegally declares a return type under conventions.
+     *
+     * Avoids duplicating `redundant-unit-return-type` when the style check already reports `: Unit`.
+     *
+     * @param state Pending declaration state.
+     * @return True when `test-return-type` violation should be emitted.
+     * @see [ConventionOptions]
+     */
+    private fun shouldReportTestReturnType(state: DeclarationState): Boolean {
+        if (!conventionOptions.forbidTestReturnType || !state.hasAtTestAnnotation)
+            return false
+        if (!signatureInfo.hasExplicitReturnType)
+            return false
+        return !signatureInfo.isExplicitUnitReturn ||
+            !styleOptions.enabled ||
+            !styleOptions.redundantUnitReturnType
     }
 
     /**
@@ -2652,6 +2705,8 @@ internal class KotlinComplexityParser(
             state.isTestAnnotated = true
         if (annotationName in TEST_METHOD_ANNOTATIONS)
             state.isTestMethodAnnotated = true
+        if (annotationName == "Test")
+            state.hasAtTestAnnotation = true
         if (annotationName == "Nested")
             state.isNestedTestAnnotated = true
         if (annotationName == "DisplayName")

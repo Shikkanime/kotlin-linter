@@ -9,6 +9,7 @@ internal data class StyleOptions(
     val accessorNewLine: Boolean = true,
     val expressionBodyNewLine: Boolean = true,
     val explicitReturnType: Boolean = true,
+    val redundantUnitReturnType: Boolean = true,
     val methodReference: Boolean = true,
     val chainedCallNewLine: Boolean = true,
     val maxConditionOperands: Int = LinterDefaults.MAX_CONDITION_OPERANDS

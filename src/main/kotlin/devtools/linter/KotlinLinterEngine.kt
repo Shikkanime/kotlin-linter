@@ -45,6 +45,7 @@ data class LintRequest(
     val styleAccessorNewLine: Boolean = true,
     val styleExpressionBodyNewLine: Boolean = true,
     val styleExplicitReturnType: Boolean = true,
+    val styleRedundantUnitReturnType: Boolean = true,
     val styleMethodReference: Boolean = true,
     val styleChainedCallNewLine: Boolean = true,
     val styleMaxConditionOperands: Int = LinterDefaults.MAX_CONDITION_OPERANDS,
@@ -60,6 +61,7 @@ data class LintRequest(
     val conventionsRequireDisplayName: Boolean = true,
     val conventionsRequireMockKExtension: Boolean = true,
     val conventionsForbidDirectMockK: Boolean = true,
+    val conventionsForbidTestReturnType: Boolean = true,
     val conventionsForbiddenPatterns: List<ForbiddenPatternSpec> = emptyList(),
     val conventionsSuffixes: Set<String> = LinterDefaults.CONVENTIONS_SUFFIXES,
     val excludedDirectories: Set<String> = LinterDefaults.EXCLUDED_DIRECTORIES
@@ -220,6 +222,7 @@ object KotlinLinterEngine {
                 accessorNewLine = request.styleAccessorNewLine,
                 expressionBodyNewLine = request.styleExpressionBodyNewLine,
                 explicitReturnType = request.styleExplicitReturnType,
+                redundantUnitReturnType = request.styleRedundantUnitReturnType,
                 methodReference = request.styleMethodReference,
                 chainedCallNewLine = request.styleChainedCallNewLine,
                 maxConditionOperands = request.styleMaxConditionOperands
@@ -618,7 +621,8 @@ object KotlinLinterEngine {
             requireBacktickTestNames = request.conventionsRequireBacktickTestNames,
             requireDisplayName = request.conventionsRequireDisplayName,
             requireMockKExtension = request.conventionsRequireMockKExtension,
-            forbidDirectMockK = request.conventionsForbidDirectMockK
+            forbidDirectMockK = request.conventionsForbidDirectMockK,
+            forbidTestReturnType = request.conventionsForbidTestReturnType
         )
     }
 

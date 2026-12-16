@@ -302,4 +302,77 @@ class ConventionsRulesTest {
             findings
         )
     }
+
+    @Test
+    @DisplayName("forbids declared return types on @Test methods only")
+    fun `forbids declared return types on Test methods only`() {
+        val root = workspaceDir.resolve("test-return-types")
+            .createDirectories()
+        val testDir = root.resolve("jobs/src/test/kotlin")
+            .createDirectories()
+        testDir.resolve("ReturnTypeTest.kt")
+            .writeText(
+                """
+                package demo.tests
+
+                class ReturnTypeTest {
+                    @Test
+                    @DisplayName("returns int")
+                    fun `returns int`(): Int =
+                        42
+
+                    @Test
+                    @DisplayName("explicit unit")
+                    fun `explicit unit`(): Unit {}
+
+                    @Test
+                    @DisplayName("expression body")
+                    fun `expression body`() =
+                        println("ok")
+
+                    @TestFactory
+                    @DisplayName("dynamic tests")
+                    fun `dynamic tests`(): List<Any> =
+                        emptyList()
+
+                    @ParameterizedTest
+                    @DisplayName("param test")
+                    fun `param test`(x: Int): Int =
+                        x
+                }
+                """.trimIndent()
+            )
+
+        val conventionsOnly = KotlinLinterEngine.lintPaths(
+            roots = listOf(root),
+            baseDirectory = root,
+            request = LintRequest.none()
+                .copy(conventionsEnabled = true)
+        )
+        assertEquals(
+            listOf(
+                6 to "test-return-type",
+                11 to "test-return-type"
+            ),
+            conventionsOnly.conventionViolations.map { it.line to it.rule }
+        )
+
+        val combined = KotlinLinterEngine.lintPaths(
+            roots = listOf(root),
+            baseDirectory = root,
+            request = LintRequest.none()
+                .copy(
+                    styleEnabled = true,
+                    conventionsEnabled = true
+                )
+        )
+        assertEquals(
+            listOf(6 to "test-return-type"),
+            combined.conventionViolations.map { it.line to it.rule }
+        )
+        assertEquals(
+            listOf(11 to "redundant-unit-return-type"),
+            combined.styleViolations.map { it.line to it.rule }
+        )
+    }
 }

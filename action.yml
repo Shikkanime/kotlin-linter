@@ -1,0 +1,108 @@
+name: 'Kotlin Linter'
+description: 'Run the standalone Shikkanime Kotlin Linter Gradle plugin on a repository'
+
+inputs:
+  java-version:
+    description: 'JDK version to install when setup-java is true'
+    required: false
+    default: '25'
+  java-distribution:
+    description: 'JDK distribution to install when setup-java is true'
+    required: false
+    default: 'corretto'
+  setup-java:
+    description: 'Whether to run actions/setup-java before executing the linter'
+    required: false
+    default: 'true'
+  task:
+    description: 'Gradle linter task to run (e.g. lintKotlin, checkComplexity)'
+    required: false
+    default: 'lintKotlin'
+  args:
+    description: 'Additional Gradle / task arguments (space-separated)'
+    required: false
+    default: ''
+  working-directory:
+    description: 'Project root containing gradlew'
+    required: false
+    default: '.'
+  submodule-path:
+    description: 'Relative path where the kotlin-linter submodule is mounted'
+    required: false
+    default: 'tools/kotlin-linter'
+  fail-on-violation:
+    description: 'Fail the workflow step when lint violations are detected'
+    required: false
+    default: 'true'
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up JDK
+      if: inputs.setup-java == 'true'
+      uses: actions/setup-java@v6
+      with:
+        java-version: ${{ inputs.java-version }}
+        distribution: ${{ inputs.java-distribution }}
+        cache: gradle
+
+    - name: Ensure kotlin-linter submodule is initialized
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        SUBMODULE_PATH: ${{ inputs.submodule-path }}
+      run: |
+        if [[ -n "$SUBMODULE_PATH" && ! -f "$SUBMODULE_PATH/settings.gradle.kts" ]]; then
+          git submodule update --init --recursive "$SUBMODULE_PATH"
+        fi
+
+    - name: Run Kotlin Linter
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        LINT_TASK: ${{ inputs.task }}
+        LINT_ARGS: ${{ inputs.args }}
+        FAIL_ON_VIOLATION: ${{ inputs.fail-on-violation }}
+      run: |
+        chmod +x ./gradlew
+
+        gradle_args=("--no-daemon" "--console=plain" "$LINT_TASK")
+        if [[ "$FAIL_ON_VIOLATION" == "false" ]]; then
+          gradle_args+=("--no-fail")
+        fi
+        if [[ -n "$LINT_ARGS" ]]; then
+          read -r -a extra_args <<< "$LINT_ARGS"
+          gradle_args+=("${extra_args[@]}")
+        fi
+
+        report_file="$(mktemp)"
+        set +e
+        ./gradlew "${gradle_args[@]}" 2>&1 | tee "$report_file"
+        exit_code=${PIPESTATUS[0]}
+        set -e
+
+        if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+          {
+            echo "### Kotlin Linter (\`$LINT_TASK\`)"
+            echo ""
+            if [[ "$exit_code" -eq 0 ]]; then
+              echo "Status: **Passed**"
+            else
+              echo "Status: **Failed** (exit code $exit_code)"
+            fi
+            echo ""
+            echo '```text'
+            total_lines=$(wc -l < "$report_file")
+            if [[ "$total_lines" -gt 200 ]]; then
+              head -n 160 "$report_file"
+              echo "... ($((total_lines - 200)) lines omitted; see full job logs) ..."
+              tail -n 40 "$report_file"
+            else
+              cat "$report_file"
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        rm -f "$report_file"
+        exit "$exit_code"

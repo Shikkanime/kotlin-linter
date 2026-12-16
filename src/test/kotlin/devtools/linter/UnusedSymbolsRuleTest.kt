@@ -169,4 +169,52 @@ class UnusedSymbolsRuleTest {
         assertTrue("Impl.suppressedEntrypoint" !in names)
         assertTrue("main" !in names)
     }
+
+    @Test
+    @DisplayName("excludes unreferenced protected functions when checkPublicFunctions is false")
+    fun `excludes unreferenced protected functions when checkPublicFunctions is false`() {
+        val dir = workspaceDir.resolve("protected-visibility")
+            .createDirectories()
+        dir.resolve("BaseRepository.kt")
+            .writeText(
+                """
+                abstract class BaseRepository {
+                    protected fun helperHook(): Int = 1
+                    internal fun internalUnused(): Int = 2
+                }
+                """.trimIndent()
+            )
+
+        val publicDisabledSummary = KotlinLinterEngine.lintPaths(
+            roots = listOf(dir),
+            baseDirectory = dir,
+            request = LintRequest(
+                complexityEnabled = false,
+                lineLengthEnabled = false,
+                unusedImportsEnabled = false,
+                unusedFunctionsEnabled = true,
+                checkPublicFunctions = false
+            )
+        )
+        assertEquals(
+            listOf("BaseRepository.internalUnused"),
+            publicDisabledSummary.unusedFunctions.map(UnusedFunctionViolation::name)
+        )
+
+        val publicEnabledSummary = KotlinLinterEngine.lintPaths(
+            roots = listOf(dir),
+            baseDirectory = dir,
+            request = LintRequest(
+                complexityEnabled = false,
+                lineLengthEnabled = false,
+                unusedImportsEnabled = false,
+                unusedFunctionsEnabled = true,
+                checkPublicFunctions = true
+            )
+        )
+        assertEquals(
+            listOf("BaseRepository.helperHook", "BaseRepository.internalUnused"),
+            publicEnabledSummary.unusedFunctions.map(UnusedFunctionViolation::name)
+        )
+    }
 }

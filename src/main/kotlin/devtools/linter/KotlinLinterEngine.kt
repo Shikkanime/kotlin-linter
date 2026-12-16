@@ -375,7 +375,7 @@ object KotlinLinterEngine {
      * @see [collectUnusedNonPrivateFromResult]
      */
     private fun shouldReportNonPrivate(decl: DeclaredFunction, request: LintRequest): Boolean {
-        if (decl.visibility == "public" && !request.checkPublicFunctions)
+        if ((decl.visibility == "public" || decl.visibility == "protected") && !request.checkPublicFunctions)
             return false
         return !isExcludedPath(decl.path, request.unusedFunctionExcludedPaths)
     }

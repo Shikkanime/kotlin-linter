@@ -23,7 +23,7 @@ class KotlinLinterBenchmarkTest {
         private const val LOCAL_MAX_BENCHMARK_MILLIS: Long = 50L
         private const val CI_MAX_BENCHMARK_MILLIS: Long = 250L
         private val MAX_BENCHMARK_MILLIS: Long =
-            if (System.getenv("CI").equals("true", ignoreCase = true))
+            if (System.getenv("CI") == "true")
                 CI_MAX_BENCHMARK_MILLIS
             else
                 LOCAL_MAX_BENCHMARK_MILLIS

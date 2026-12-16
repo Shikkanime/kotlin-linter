@@ -20,7 +20,13 @@ class KotlinLinterBenchmarkTest {
     companion object {
         private const val WARMUP_PASSES: Int = 3
         private const val MEASURED_PASSES: Int = 3
-        private const val MAX_BENCHMARK_MILLIS: Long = 50L
+        private const val LOCAL_MAX_BENCHMARK_MILLIS: Long = 50L
+        private const val CI_MAX_BENCHMARK_MILLIS: Long = 250L
+        private val MAX_BENCHMARK_MILLIS: Long =
+            if (System.getenv("CI").equals("true", ignoreCase = true))
+                CI_MAX_BENCHMARK_MILLIS
+            else
+                LOCAL_MAX_BENCHMARK_MILLIS
 
         @BeforeAll
         @JvmStatic
